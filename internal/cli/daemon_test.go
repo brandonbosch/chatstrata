@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
 func TestDaemonDebugLogsMemoryAndWritesProfiles(t *testing.T) {
@@ -43,6 +45,24 @@ func TestDaemonDebugLogsMemoryAndWritesProfiles(t *testing.T) {
 	}
 	if heaps < 4 {
 		t.Errorf("wrote %d heap profiles, want open, collect, project and run; files: %v", heaps, entries)
+	}
+}
+
+func TestDaemonMemoryLimitFlag(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(store.MemoryLimitEnv, "")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var out bytes.Buffer
+	code := Run(ctx, []string{
+		"daemon", "--once", "--debug", "--memory-limit", "512MB",
+		"--db", filepath.Join(t.TempDir(), "archive.duckdb"),
+	}, &out, &out)
+	if code != 0 {
+		t.Fatalf("daemon --once exited %d:\n%s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "/ 488.2 MiB") {
+		t.Fatalf("DuckDB limit not applied:\n%s", out.String())
 	}
 }
 

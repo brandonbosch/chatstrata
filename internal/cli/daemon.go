@@ -2,7 +2,10 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -20,11 +23,17 @@ func runDaemon(e *env, args []string) error {
 	debug := fs.Bool("debug", false, "Log per-phase memory and timings (also CHATSTRATA_DEBUG=1).")
 	profileDir := fs.String("profile-dir", "", "Write a Go heap profile at each phase boundary, for memory debugging.")
 	pprofAddr := fs.String("pprof", "", "Serve Go profiles on this address, e.g. 127.0.0.1:6060. Keep it on localhost.")
+	memoryLimit := fs.String("memory-limit", "", "Cap DuckDB memory (e.g. 512MB); default is DuckDB's 80% of RAM.")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
 	if *interval < 10*time.Second {
 		return usageError{"--interval must be at least 10s"}
+	}
+	if *memoryLimit != "" {
+		if err := os.Setenv(store.MemoryLimitEnv, *memoryLimit); err != nil {
+			return err
+		}
 	}
 	logger := log.New(e.stdout, "", log.LstdFlags)
 	if *pprofAddr != "" {
@@ -54,6 +63,25 @@ func runDaemon(e *env, args []string) error {
 		case <-time.After(*interval):
 		}
 	}
+}
+
+// appendDaemonFlags adds the optional instrumentation flags to a daemon
+// command line, so schedule install can bake them into a unit or plist.
+func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string) ([]string, error) {
+	if debug {
+		argv = append(argv, "--debug")
+	}
+	if profileDir != "" {
+		dir, err := filepath.Abs(profileDir)
+		if err != nil {
+			return nil, fmt.Errorf("resolve profile directory: %w", err)
+		}
+		argv = append(argv, "--profile-dir", dir)
+	}
+	if memoryLimit != "" {
+		argv = append(argv, "--memory-limit", memoryLimit)
+	}
+	return argv, nil
 }
 
 func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir string) error {

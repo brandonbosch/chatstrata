@@ -55,10 +55,12 @@ holds the memory:
 | `--debug` | Log Go heap, peak RSS and DuckDB's own memory at each phase. |
 | `--profile-dir DIR` | Write a Go heap profile at each phase boundary (`heap-<phase>-*.pprof`). |
 | `--pprof 127.0.0.1:6060` | Serve `/debug/pprof/` for a live capture during a cycle. |
+| `--memory-limit SIZE` | Cap the daemon's DuckDB memory, e.g. `512MB`; without it DuckDB uses about 80% of RAM. |
 
 `CHATSTRATA_DEBUG=1` enables the same logging for a scheduled daemon.
-`schedule install --debug --profile-dir DIR` bakes both flags into the service.
-Each run writes one profile per phase, so remove the flag when you are done.
+`schedule install --debug --profile-dir DIR --memory-limit 512MB` bakes all
+three flags into the service. Each run writes one profile per phase, so remove
+`--profile-dir` when you are done.
 
 Inspect a profile with:
 
@@ -69,5 +71,6 @@ go tool pprof -top -sample_index=inuse_space heap-project-*.pprof
 `ps` RSS counts the Go heap, DuckDB's native allocations and retained pages.
 The debug line separates them: `go heap` is Go, `maxrss` is the process peak,
 and `duckdb` is the engine's own account by tag. DuckDB defaults to about 80%
-of physical memory; `CHATSTRATA_DUCKDB_MEMORY_LIMIT=2GB` caps it, and large
-operators then spill to disk instead of growing RSS.
+of physical memory; `--memory-limit 512MB` (or
+`CHATSTRATA_DUCKDB_MEMORY_LIMIT=512MB`) caps it, and large operators then spill
+to disk instead of growing RSS.

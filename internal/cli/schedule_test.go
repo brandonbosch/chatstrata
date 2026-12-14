@@ -82,12 +82,12 @@ func TestScheduleSystemd(t *testing.T) {
 func TestSchedulePassesDaemonDebugFlags(t *testing.T) {
 	s, _ := fakeScheduler(t, "linux")
 	dir := t.TempDir()
-	runSched(t, s, scheduleInstall, "--binary", "/b/chatstrata", "--debug", "--profile-dir", dir)
+	runSched(t, s, scheduleInstall, "--binary", "/b/chatstrata", "--debug", "--profile-dir", dir, "--memory-limit", "512MB")
 	unit, err := os.ReadFile(s.unitPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `"--debug" "--profile-dir" "` + dir + `"`
+	want := `"--debug" "--profile-dir" "` + dir + `" "--memory-limit" "512MB"`
 	if !strings.Contains(string(unit), want) {
 		t.Errorf("unit lacks %s:\n%s", want, unit)
 	}
