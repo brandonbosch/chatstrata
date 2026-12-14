@@ -164,6 +164,11 @@ func open(ctx context.Context, path, dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
+	if err := applyMemoryLimit(ctx, conn); err != nil {
+		_ = conn.Close()
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{DB: db, conn: conn, Path: path}, nil
 }
 

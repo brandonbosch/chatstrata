@@ -106,10 +106,12 @@ func parseInterval(v string) (time.Duration, error) {
 }
 
 func scheduleInstall(e *env, s *scheduler, args []string) error {
-	fs := newFlagSet(e, "schedule install", "schedule install [--interval 5m] [--binary PATH] [--db PATH]")
+	fs := newFlagSet(e, "schedule install", "schedule install [--interval 5m] [--binary PATH] [--db PATH] [--debug] [--profile-dir DIR]")
 	intervalFlag := fs.String("interval", "5m", "Time between collect-and-sync runs (e.g. 5m, 1h).")
 	binary := fs.String("binary", "", "Path to the chatstrata binary (default: this binary).")
 	db := fs.String("db", "", "Database the daemon uses (default: the usual one).")
+	debug := fs.Bool("debug", false, "Run the daemon with per-phase memory logging (`daemon --debug`).")
+	profileDir := fs.String("profile-dir", "", "Write daemon heap profiles here at each phase boundary (`daemon --profile-dir`).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -139,6 +141,16 @@ func scheduleInstall(e *env, s *scheduler, args []string) error {
 			path = abs
 		}
 		argv = append(argv, "--db", path)
+	}
+	if *debug {
+		argv = append(argv, "--debug")
+	}
+	if *profileDir != "" {
+		dir, err := filepath.Abs(*profileDir)
+		if err != nil {
+			return fmt.Errorf("resolve profile directory: %w", err)
+		}
+		argv = append(argv, "--profile-dir", dir)
 	}
 
 	switch s.goos {
@@ -305,26 +317,6 @@ func scheduleStatus(e *env, s *scheduler, args []string) error {
 	}
 	warnPythonSchedule(e, s)
 	return nil
-}
-
-// warnPythonSchedule points out the Python app's scheduled ingest, which
-// keeps running the Python version next to the Go daemon.
-func warnPythonSchedule(e *env, s *scheduler) {
-	var path, remove string
-	switch s.goos {
-	case "linux":
-		path = filepath.Join(s.configHome, "systemd", "user", pythonSystemdTimer)
-		remove = "systemctl --user disable --now " + pythonSystemdTimer
-	case "darwin":
-		path = filepath.Join(s.home, "Library", "LaunchAgents", pythonLaunchdLabel+".plist")
-		remove = fmt.Sprintf("launchctl bootout gui/%d/%s", s.uid, pythonLaunchdLabel)
-	default:
-		return
-	}
-	if _, err := os.Stat(path); err == nil {
-		_, _ = fmt.Fprintf(e.stdout, "\nThe Python app's scheduled ingest is also installed (%s); it still runs the Python version.\n", path)
-		_, _ = fmt.Fprintf(e.stdout, "Remove it with the Python app's `chatstrata schedule uninstall`, or: %s\n", remove)
-	}
 }
 
 // replacingForeign reports whether path exists and wasn't written by us,

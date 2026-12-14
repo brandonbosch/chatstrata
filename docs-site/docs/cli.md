@@ -42,3 +42,32 @@ There is no `init` step: ingestion creates the archive and log as needed.
 `TYPESAFE_API_KEY` is read by `label run`. `CHATSTRATA_REDACTION_CONFIG` and
 `CHATSTRATA_PACKS_DIR` point at a redaction policy and a custom packs
 directory. The Python-only `embed` command isn't available in v2.
+
+## Debugging daemon memory
+
+`chatstrata daemon` opens the archive once per run, collects, projects, then
+closes it before syncing. When its RSS grows, these flags show which phase
+holds the memory:
+
+| Flag | Effect |
+|---|---|
+| `--once` | Run one collect-and-sync cycle and exit, so you can reproduce in the foreground. |
+| `--debug` | Log Go heap, peak RSS and DuckDB's own memory at each phase. |
+| `--profile-dir DIR` | Write a Go heap profile at each phase boundary (`heap-<phase>-*.pprof`). |
+| `--pprof 127.0.0.1:6060` | Serve `/debug/pprof/` for a live capture during a cycle. |
+
+`CHATSTRATA_DEBUG=1` enables the same logging for a scheduled daemon.
+`schedule install --debug --profile-dir DIR` bakes both flags into the service.
+Each run writes one profile per phase, so remove the flag when you are done.
+
+Inspect a profile with:
+
+```sh
+go tool pprof -top -sample_index=inuse_space heap-project-*.pprof
+```
+
+`ps` RSS counts the Go heap, DuckDB's native allocations and retained pages.
+The debug line separates them: `go heap` is Go, `maxrss` is the process peak,
+and `duckdb` is the engine's own account by tag. DuckDB defaults to about 80%
+of physical memory; `CHATSTRATA_DUCKDB_MEMORY_LIMIT=2GB` caps it, and large
+operators then spill to disk instead of growing RSS.

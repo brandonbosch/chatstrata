@@ -85,7 +85,7 @@ func TestDeadRelayIsReported(t *testing.T) {
 	}
 	var logged bytes.Buffer
 	e := &env{ctx: context.Background(), stdout: &logged, stderr: &logged}
-	if err := daemonRun(e, a.db, log.New(&logged, "", 0)); err != nil {
+	if err := daemonRun(e, a.db, log.New(&logged, "", 0), false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logged.String(), "WARNING: sync has failed for 2 days") {

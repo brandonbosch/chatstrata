@@ -79,6 +79,20 @@ func TestScheduleSystemd(t *testing.T) {
 	}
 }
 
+func TestSchedulePassesDaemonDebugFlags(t *testing.T) {
+	s, _ := fakeScheduler(t, "linux")
+	dir := t.TempDir()
+	runSched(t, s, scheduleInstall, "--binary", "/b/chatstrata", "--debug", "--profile-dir", dir)
+	unit, err := os.ReadFile(s.unitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"--debug" "--profile-dir" "` + dir + `"`
+	if !strings.Contains(string(unit), want) {
+		t.Errorf("unit lacks %s:\n%s", want, unit)
+	}
+}
+
 func TestScheduleReplacesHandMadeUnit(t *testing.T) {
 	s, _ := fakeScheduler(t, "linux")
 	if err := writeFile(s.unitPath(), "[Service]\nExecStart=/usr/local/bin/chatstrata daemon\n"); err != nil {

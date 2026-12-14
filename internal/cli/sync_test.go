@@ -242,7 +242,7 @@ func TestDaemonRunsCollectAndSync(t *testing.T) {
 		t.Setenv("HOME", homeDir)
 		var out bytes.Buffer
 		e := &env{ctx: context.Background(), stdout: &out, stderr: &out}
-		if err := daemonRun(e, db, log.New(&out, "", 0)); err != nil {
+		if err := daemonRun(e, db, log.New(&out, "", 0), false, ""); err != nil {
 			t.Fatalf("daemon run: %v\n%s", err, out.String())
 		}
 		if strings.Contains(out.String(), "sync skipped") {
@@ -289,7 +289,7 @@ func TestDaemonReleasesArchiveWhileRelayWaits(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		var out bytes.Buffer
-		done <- daemonRun(&env{ctx: ctx, stdout: &out, stderr: &out}, db, log.New(&out, "", 0))
+		done <- daemonRun(&env{ctx: ctx, stdout: &out, stderr: &out}, db, log.New(&out, "", 0), false, "")
 	}()
 	select {
 	case <-entered:

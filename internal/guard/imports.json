@@ -18,6 +18,9 @@
         "internal/obslog"
       ]
     },
+    "internal/diag": {
+      "may_use": []
+    },
     "internal/golden": {
       "may_use": [
         "internal/store"
