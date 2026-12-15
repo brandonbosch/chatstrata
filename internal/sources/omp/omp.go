@@ -95,15 +95,15 @@ func decodeProjectDir(name string) string {
 
 // Parse reads one session file into a conversation.
 func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error) {
-	events := srcutil.ReadJSONL(content)
 	conv := &model.Conversation{
 		SourceNativeID: h.SourceNativeID,
 		RawPath:        h.Path,
-		Metadata:       map[string]any{"event_count": len(events)},
-		RawEvents:      make([]json.RawMessage, 0, len(events)),
+		Metadata:       map[string]any{},
 	}
 	var span srcutil.Span
-	for _, ev := range events {
+	count := 0
+	err := srcutil.ForEachJSONL(content, func(ev srcutil.Event) error {
+		count++
 		conv.RawEvents = append(conv.RawEvents, ev.Raw)
 		f := ev.Fields
 		switch f["type"] {
@@ -129,7 +129,7 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 			if !ok || !known {
 				// Other roles (developer, bashExecution, hook payloads, ...)
 				// carry no conversation.
-				continue
+				return nil
 			}
 			var blocks []model.Block
 			if roleName == "toolResult" {
@@ -138,7 +138,7 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 				blocks = contentBlocks(message["content"])
 			}
 			if len(blocks) == 0 {
-				continue
+				return nil
 			}
 			ts := srcutil.ISOTime(f["timestamp"])
 			span.Add(ts)
@@ -159,7 +159,7 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 			// Extension messages that take part in the transcript.
 			text := textOf(f["content"])
 			if text == nil || *text == "" {
-				continue
+				return nil
 			}
 			role := model.RoleAssistant
 			metadata := map[string]any{}
@@ -182,7 +182,12 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 		}
 		// Other entry types (compaction, model_change, ...) change replay
 		// state, not the transcript.
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
+	conv.Metadata["event_count"] = count
 	conv.StartedAt, conv.EndedAt = span.Start, span.End
 	if conv.Project == nil && h.Project != "" {
 		conv.Project = model.Ptr(h.Project)

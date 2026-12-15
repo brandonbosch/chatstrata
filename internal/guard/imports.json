@@ -29,6 +29,9 @@
     "internal/guard": {
       "may_use": []
     },
+    "internal/jsonwrite": {
+      "may_use": []
+    },
     "internal/label": {
       "may_use": [
         "internal/redact",
@@ -95,12 +98,14 @@
     },
     "internal/sources/srcutil": {
       "may_use": [
+        "internal/jsonwrite",
         "internal/model",
         "internal/pystr"
       ]
     },
     "internal/store": {
       "may_use": [
+        "internal/jsonwrite",
         "internal/model",
         "internal/obslog",
         "internal/store/migrations"

@@ -2,7 +2,6 @@ package opencode
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/sources/srcutil"
@@ -39,11 +38,7 @@ func loadV1(ctx context.Context, path, id string) ([]byte, error) {
 		"SELECT id, message_id, data, time_created FROM part WHERE session_id = ? ORDER BY time_created", id); err != nil {
 		return nil, fmt.Errorf("read parts of %s: %w", id, err)
 	}
-	content, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	return content, nil
+	return marshalDocument(doc)
 }
 
 func loadV2(ctx context.Context, path, id string) ([]byte, error) {
@@ -64,9 +59,40 @@ func loadV2(ctx context.Context, path, id string) ([]byte, error) {
 		"SELECT * FROM session_message WHERE session_id = ? ORDER BY seq", id); err != nil {
 		return nil, fmt.Errorf("read messages of %s: %w", id, err)
 	}
-	content, err := json.Marshal(doc)
+	return marshalDocumentV2(doc)
+}
+
+func marshalDocument(doc document) ([]byte, error) {
+	dst := []byte(`{"session":`)
+	var err error
+	dst, err = doc.Session.AppendJSON(dst)
 	if err != nil {
 		return nil, err
 	}
-	return content, nil
+	dst = append(dst, `,"messages":`...)
+	dst, err = srcutil.AppendRowArray(dst, doc.Messages)
+	if err != nil {
+		return nil, err
+	}
+	dst = append(dst, `,"parts":`...)
+	dst, err = srcutil.AppendRowArray(dst, doc.Parts)
+	if err != nil {
+		return nil, err
+	}
+	return append(dst, '}'), nil
+}
+
+func marshalDocumentV2(doc documentV2) ([]byte, error) {
+	dst := []byte(`{"session_v2":`)
+	var err error
+	dst, err = doc.Session.AppendJSON(dst)
+	if err != nil {
+		return nil, err
+	}
+	dst = append(dst, `,"session_message":`...)
+	dst, err = srcutil.AppendRowArray(dst, doc.Messages)
+	if err != nil {
+		return nil, err
+	}
+	return append(dst, '}'), nil
 }

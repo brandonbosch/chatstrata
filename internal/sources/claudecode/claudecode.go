@@ -7,7 +7,6 @@
 package claudecode
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -73,19 +72,21 @@ func (Source) AppendOnly() bool { return true }
 
 // Parse reads one transcript into a conversation.
 func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error) {
-	events := srcutil.ReadJSONL(content)
-
 	conv := &model.Conversation{
 		SourceNativeID: h.SourceNativeID,
 		RawPath:        h.Path,
-		Metadata:       map[string]any{"event_count": len(events)},
-		RawEvents:      make([]json.RawMessage, 0, len(events)),
+		Metadata:       map[string]any{},
 	}
-	for _, ev := range events {
+	count := 0
+	err := srcutil.ForEachJSONL(content, func(ev srcutil.Event) error {
+		count++
 		conv.RawEvents = append(conv.RawEvents, ev.Raw)
-	}
-
-	for _, ev := range events {
+		// The cwd recorded in the transcript is lossless; the folder name is not.
+		if conv.Project == nil {
+			if cwd, ok := ev.Fields["cwd"].(string); ok && cwd != "" {
+				conv.Project = model.Ptr(cwd)
+			}
+		}
 		etype, _ := ev.Fields["type"].(string)
 		if etype == "summary" {
 			// The first summary that is a string becomes the title.
@@ -94,18 +95,18 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 					conv.Title = model.Ptr(pystr.Strip(s))
 				}
 			}
-			continue
+			return nil
 		}
 
 		role, ok := roleFor(etype)
 		if !ok {
-			continue
+			return nil
 		}
 		message, _ := ev.Fields["message"].(map[string]any)
 		blocks := blocksFromMessage(message)
 		// Bookkeeping events without extractable content are skipped.
 		if len(blocks) == 0 {
-			continue
+			return nil
 		}
 
 		var ts *time.Time
@@ -133,19 +134,15 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 				"cwd":        ev.Fields["cwd"],
 			},
 		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	// The cwd recorded in the transcript is lossless; the folder name is not.
-	for _, ev := range events {
-		if cwd, ok := ev.Fields["cwd"].(string); ok && cwd != "" {
-			conv.Project = model.Ptr(cwd)
-			break
-		}
-	}
+	conv.Metadata["event_count"] = count
 	if conv.Project == nil && h.Project != "" {
 		conv.Project = model.Ptr(h.Project)
 	}
-
 	if conv.Title == nil {
 		conv.Title = srcutil.FirstUserLine(conv.Messages)
 	}

@@ -21,12 +21,13 @@ type Event struct {
 	Fields map[string]any
 }
 
-// ReadJSONL decodes one JSON object per line, as the Python adapters do:
-// lines are stripped, blank ones ignored, and malformed ones (or ones that
-// aren't objects) skipped so one bad line can't sink a session. Numbers stay
-// json.Number so they survive unchanged.
-func ReadJSONL(content []byte) []Event {
-	var events []Event
+// ForEachJSONL calls fn for each non-empty JSON object line, in order, as
+// the Python adapters do: lines are stripped, blank ones ignored, and
+// malformed ones (or ones that aren't objects) skipped so one bad line can't
+// sink a session. Numbers stay json.Number so they survive unchanged. Raw
+// aliases content (it is not copied) and Fields is decoded for that call, so
+// callers that retain raw events keep them without retaining every map.
+func ForEachJSONL(content []byte, fn func(Event) error) error {
 	for len(content) > 0 {
 		line := content
 		if i := bytes.IndexByte(content, '\n'); i >= 0 {
@@ -39,10 +40,12 @@ func ReadJSONL(content []byte) []Event {
 			continue
 		}
 		if fields, ok := DecodeObject(trimmed); ok {
-			events = append(events, Event{Raw: json.RawMessage(bytes.Clone(trimmed)), Fields: fields})
+			if err := fn(Event{Raw: json.RawMessage(trimmed), Fields: fields}); err != nil {
+				return err
+			}
 		}
 	}
-	return events
+	return nil
 }
 
 // DecodeObject decodes b as a single JSON object, keeping numbers as

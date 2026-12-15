@@ -1,16 +1,16 @@
 package srcutil
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/url"
 
 	_ "github.com/mattn/go-sqlite3" // SQLite driver for database-backed sources
+
+	"github.com/brandonbosch/chatstrata/v2/internal/jsonwrite"
 )
 
 // OpenSQLite opens a source's SQLite database read-only, so collecting can
@@ -46,24 +46,43 @@ func (r Row) Get(col string) any {
 	return nil
 }
 
-func (r Row) MarshalJSON() ([]byte, error) {
-	var b bytes.Buffer
-	b.WriteByte('{')
+// AppendJSON appends the row as a JSON object with columns in table order.
+// Values use jsonwrite so a document can be built without json.Marshal
+// re-formatting a Marshaler's output.
+func (r Row) AppendJSON(dst []byte) ([]byte, error) {
+	dst = append(dst, '{')
 	for i, c := range r.cols {
 		if i > 0 {
-			b.WriteByte(',')
+			dst = append(dst, ',')
 		}
-		k, _ := json.Marshal(c)
-		v, err := json.Marshal(r.vals[i])
+		dst = jsonwrite.AppendString(dst, c)
+		dst = append(dst, ':')
+		var err error
+		dst, err = jsonwrite.AppendValue(dst, r.vals[i])
 		if err != nil {
 			return nil, err
 		}
-		b.Write(k)
-		b.WriteByte(':')
-		b.Write(v)
 	}
-	b.WriteByte('}')
-	return b.Bytes(), nil
+	return append(dst, '}'), nil
+}
+
+// AppendRowArray appends rows as a JSON array, preserving nil as null.
+func AppendRowArray(dst []byte, rows []Row) ([]byte, error) {
+	if rows == nil {
+		return append(dst, "null"...), nil
+	}
+	dst = append(dst, '[')
+	for i := range rows {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		var err error
+		dst, err = rows[i].AppendJSON(dst)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return append(dst, ']'), nil
 }
 
 // Fingerprint is a short hash of the row's columns and values, used as the

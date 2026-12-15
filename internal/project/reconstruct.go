@@ -7,6 +7,7 @@ package project
 
 import (
 	"bytes"
+	"slices"
 	"sort"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/obslog"
@@ -66,6 +67,7 @@ func reconstruct(frags []fragment) []*candidate {
 				if agrees(c.content, f) {
 					fits = true
 					if f.end() > int64(len(c.content)) {
+						c.content = slices.Grow(c.content, int(f.end())-len(c.content))
 						c.content = append(c.content, f.data[int64(len(c.content))-f.offset:]...)
 					}
 				}
@@ -73,13 +75,17 @@ func reconstruct(frags []fragment) []*candidate {
 			switch {
 			case fits:
 			case f.offset == 0:
-				cands = append(cands, &candidate{content: append([]byte(nil), f.data...)})
+				content := make([]byte, len(f.data))
+				copy(content, f.data)
+				cands = append(cands, &candidate{content: content})
 			default:
 				base := firstReaching(cands, f.offset)
 				if base == nil {
 					continue // a gap before this fragment; retry once it fills
 				}
-				content := append(append([]byte(nil), base.content[:f.offset]...), f.data...)
+				content := make([]byte, int(f.offset)+len(f.data))
+				copy(content, base.content[:f.offset])
+				copy(content[f.offset:], f.data)
 				cands = append(cands, &candidate{content: content})
 			}
 			placed[i] = true

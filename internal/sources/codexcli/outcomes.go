@@ -20,23 +20,25 @@ type outcomeTracker struct {
 	pending      []toolOutcome
 }
 
-func newOutcomeTracker(events []srcutil.Event) *outcomeTracker {
-	known := map[string]bool{}
-	for _, ev := range events {
-		if ev.Fields["type"] != "response_item" {
-			continue
-		}
-		p := srcutil.Map(ev.Fields, "payload")
-		switch p["type"] {
-		case "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output":
-			if id, ok := p["call_id"].(string); ok && id != "" {
-				known[id] = true
-			}
-		}
-	}
+func newOutcomeTracker() *outcomeTracker {
 	return &outcomeTracker{
-		knownCallIDs: known,
+		knownCallIDs: map[string]bool{},
 		byCallID:     map[string][]toolOutcome{},
+	}
+}
+
+// noteEvent records call ids the tracker can attach later item_completed
+// outcomes to. It is fed in a pass over the events before parsing.
+func (t *outcomeTracker) noteEvent(ev srcutil.Event) {
+	if ev.Fields["type"] != "response_item" {
+		return
+	}
+	p := srcutil.Map(ev.Fields, "payload")
+	switch p["type"] {
+	case "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output":
+		if id, ok := p["call_id"].(string); ok && id != "" {
+			t.knownCallIDs[id] = true
+		}
 	}
 }
 

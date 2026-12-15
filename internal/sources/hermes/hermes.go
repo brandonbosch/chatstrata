@@ -88,12 +88,6 @@ func nativeID(profile, id string) string {
 	return profile + "/" + id
 }
 
-// document is what the log holds for one session: its rows, as read.
-type document struct {
-	Session  srcutil.Row   `json:"session"`
-	Messages []srcutil.Row `json:"messages"`
-}
-
 // Discover lists sessions across every store. Finding no store at all is
 // ErrNotFound; a store that can't be read, or isn't a Hermes store, is an
 // error rather than an empty result.
@@ -168,31 +162,6 @@ func discoverStore(s store) ([]model.Handle, error) {
 	return handles, nil
 }
 
-func loadSession(ctx context.Context, path, id string) ([]byte, error) {
-	db, err := srcutil.OpenSQLite(path)
-	if err != nil {
-		return nil, fmt.Errorf("the Hermes state database is not readable: %s (%w)", path, err)
-	}
-	defer func() { _ = db.Close() }()
-	sessions, err := srcutil.QueryRows(ctx, db, "SELECT * FROM sessions WHERE id = ?", id)
-	if err != nil {
-		return nil, fmt.Errorf("read session %s from %s: %w", id, path, err)
-	}
-	if len(sessions) == 0 {
-		return nil, fmt.Errorf("session %s is no longer in %s", id, path)
-	}
-	doc := document{Session: sessions[0]}
-	if doc.Messages, err = srcutil.QueryRows(ctx, db,
-		"SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp, id", id); err != nil {
-		return nil, fmt.Errorf("read messages of %s from %s: %w", id, path, err)
-	}
-	content, err := json.Marshal(doc)
-	if err != nil {
-		return nil, err
-	}
-	return content, nil
-}
-
 var roles = map[string]model.Role{
 	"user":      model.RoleUser,
 	"assistant": model.RoleAssistant,
@@ -213,12 +182,17 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 	} else {
 		// A legacy import: the Python archive's raw_events, the session row
 		// and then each message row, one per line.
-		for i, ev := range srcutil.ReadJSONL(content) {
+		i := 0
+		if err := srcutil.ForEachJSONL(content, func(ev srcutil.Event) error {
 			if i == 0 {
 				doc.Session = ev.Raw
 			} else {
 				doc.Messages = append(doc.Messages, ev.Raw)
 			}
+			i++
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 	session, ok := srcutil.DecodeObject(doc.Session)

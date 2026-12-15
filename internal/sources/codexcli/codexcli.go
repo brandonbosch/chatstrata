@@ -95,17 +95,24 @@ func timestamp(v any) *time.Time {
 
 // Parse reads one rollout into a conversation.
 func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error) {
-	events := srcutil.ReadJSONL(content)
+	outcomes := newOutcomeTracker()
+	count := 0
+	if err := srcutil.ForEachJSONL(content, func(ev srcutil.Event) error {
+		count++
+		outcomes.noteEvent(ev)
+		return nil
+	}); err != nil {
+		return nil, err
+	}
 	conv := &model.Conversation{
 		SourceNativeID: h.SourceNativeID,
 		RawPath:        h.Path,
-		Metadata:       map[string]any{"event_count": len(events)},
-		RawEvents:      make([]json.RawMessage, 0, len(events)),
+		Metadata:       map[string]any{"event_count": count},
+		RawEvents:      make([]json.RawMessage, 0, count),
 	}
 	var span srcutil.Span
 	var modelName *string
-	outcomes := newOutcomeTracker(events)
-	for _, ev := range events {
+	if err := srcutil.ForEachJSONL(content, func(ev srcutil.Event) error {
 		conv.RawEvents = append(conv.RawEvents, ev.Raw)
 		ts := timestamp(ev.Fields["timestamp"])
 		span.Add(ts)
@@ -126,7 +133,7 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 		case "event_msg":
 			outcomes.observeEventMsg(payload)
 			if payload["type"] != "user_message" {
-				continue
+				return nil
 			}
 			if text := srcutil.NonEmpty(payload, "message"); text != nil {
 				conv.Messages = append(conv.Messages, model.Message{
@@ -139,7 +146,7 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 		case "response_item":
 			role, blocks := responseBlocks(payload, outcomes)
 			if role == "" || len(blocks) == 0 {
-				continue
+				return nil
 			}
 			msg := model.Message{
 				SourceNativeID: srcutil.NonEmpty(payload, "call_id"),
@@ -156,6 +163,9 @@ func (Source) Parse(h model.Handle, content []byte) (*model.Conversation, error)
 			}
 			conv.Messages = append(conv.Messages, msg)
 		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	conv.StartedAt, conv.EndedAt = span.Start, span.End
 	conv.Title = srcutil.FirstUserLine(conv.Messages)

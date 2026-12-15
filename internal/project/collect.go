@@ -99,15 +99,28 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 
 	work := make(chan model.Handle)
 	out := make(chan collected)
+	largeReads := make(chan struct{}, largeReadSlots)
 	var wg sync.WaitGroup
 	for range runtime.NumCPU() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for h := range work {
+				large := isLargeHandle(h)
+				if large {
+					select {
+					case largeReads <- struct{}{}:
+					case <-ctx.Done():
+						return
+					}
+				}
 				key := obslog.Key{Source: src.Name(), Locator: h.SourceNativeID}
 				prev, known := states[key]
-				out <- observe(src, h, key, prev, known, incremental, p.Redactor, redacted[key] || p.RedactOnCollect)
+				c := observe(src, h, key, prev, known, incremental, p.Redactor, redacted[key] || p.RedactOnCollect)
+				if large {
+					<-largeReads
+				}
+				out <- c
 			}
 		}()
 	}
@@ -131,8 +144,40 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 
 	var batch []*obslog.Observation
 	var batchStates []collected
+	var batchBytes int64
 	var unchangedStates []collected
+	// The log is written first. If we stop before the state below is saved,
+	// the next run logs the same bytes again, which the projection ignores.
+	flushBatch := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		if _, err := p.Log.Append(batch); err != nil {
+			return err
+		}
+		for _, c := range batchStates {
+			if err := p.Store.SetCollectorState(ctx, c.key, c.state); err != nil {
+				return err
+			}
+		}
+		result.Logged += len(batch)
+		batch, batchStates, batchBytes = nil, nil, 0
+		return nil
+	}
+	flushUnchanged := func() error {
+		for _, c := range unchangedStates {
+			if err := p.Store.SetCollectorState(ctx, c.key, c.state); err != nil {
+				return err
+			}
+		}
+		unchangedStates = nil
+		return nil
+	}
+	var flushErr error
 	for c := range out {
+		if flushErr != nil {
+			continue // drain the workers before returning the write error
+		}
 		switch {
 		case c.err != nil:
 			result.Failed++
@@ -140,28 +185,32 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 		case c.obs != nil:
 			batch = append(batch, c.obs)
 			batchStates = append(batchStates, c)
+			batchBytes += int64(len(c.obs.Content))
+			if batchBytes >= collectFlushBytes {
+				flushErr = flushBatch()
+			}
 		default:
 			result.Unchanged++
 			if !c.skip {
 				unchangedStates = append(unchangedStates, c)
+				if len(unchangedStates) >= collectStateBatch {
+					flushErr = flushUnchanged()
+				}
 			}
 		}
+	}
+	if flushErr == nil {
+		flushErr = flushBatch()
+	}
+	if flushErr == nil {
+		flushErr = flushUnchanged()
+	}
+	if flushErr != nil {
+		return result, flushErr
 	}
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-
-	// The log is written first. If we stop before the state below is saved,
-	// the next run logs the same bytes again, which the projection ignores.
-	if _, err := p.Log.Append(batch); err != nil {
-		return result, err
-	}
-	for _, c := range append(batchStates, unchangedStates...) {
-		if err := p.Store.SetCollectorState(ctx, c.key, c.state); err != nil {
-			return result, err
-		}
-	}
-	result.Logged = len(batch)
 	return result, nil
 }
 
@@ -185,6 +234,12 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 	if incremental && known && h.Version != "" && prev.Version == h.Version {
 		c.skip = true
 		return c
+	}
+	if src.AppendOnly() && h.Content == nil && h.Load == nil && !redactContent && known &&
+		prev.Length > 0 && fi.Size() >= prev.Length {
+		if c, ok := appendFromTail(h, key, prev, mtime); ok {
+			return c
+		}
 	}
 	data := h.Content
 	if data == nil {

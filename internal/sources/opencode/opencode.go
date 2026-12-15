@@ -150,7 +150,7 @@ func decode(content []byte, h model.Handle) (decodedDoc, error) {
 	if h.Project != "" {
 		doc.Session["directory"] = h.Project
 	}
-	for _, ev := range srcutil.ReadJSONL(content) {
+	err := srcutil.ForEachJSONL(content, func(ev srcutil.Event) error {
 		msg := ev.Fields
 		doc.Messages = append(doc.Messages, rawRow{"id": msg["id"], "data": msg["data"], "time_created": msg["time_created"]})
 		parts, _ := msg["parts"].([]any)
@@ -159,6 +159,10 @@ func decode(content []byte, h model.Handle) (decodedDoc, error) {
 				doc.Parts = append(doc.Parts, rawRow{"id": part["id"], "message_id": msg["id"], "data": part["data"]})
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return doc, err
 	}
 	return doc, nil
 }

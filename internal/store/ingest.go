@@ -2,10 +2,8 @@ package store
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,10 +24,6 @@ const (
 	// stored rows after the first difference rewritten).
 	Appended
 )
-
-// hashVersion changes whenever the stored form of a conversation changes, so
-// a new version re-ingests everything once.
-const hashVersion = "go-2"
 
 // EnsureSource registers a source, or refreshes its version and timestamp.
 func (s *Store) EnsureSource(ctx context.Context, src model.Source) error {
@@ -276,22 +270,6 @@ type blockRow struct {
 	toolUseID, payload sql.NullString
 }
 
-func (m *messageRow) equal(o *messageRow) bool {
-	if m.id != o.id || m.nativeID != o.nativeID || m.parent != o.parent || m.role != o.role ||
-		m.model != o.model || m.metadata != o.metadata || len(m.blocks) != len(o.blocks) {
-		return false
-	}
-	if (m.createdAt == nil) != (o.createdAt == nil) || m.createdAt != nil && !m.createdAt.Equal(*o.createdAt) {
-		return false
-	}
-	for i := range m.blocks {
-		if m.blocks[i] != o.blocks[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func buildRows(convID string, conv *model.Conversation) (*convRows, error) {
 	nativeIDs := make([]*string, len(conv.Messages))
 	for i, m := range conv.Messages {
@@ -405,27 +383,6 @@ func appendMessages(messages, blocks *duckdb.Appender, rows *convRows, from int)
 		}
 	}
 	return nil
-}
-
-// contentHash identifies the stored form of a conversation.
-// Raw events are hashed byte for byte: json.Marshal would compact them, and
-// differently formatted copies of an event (original bytes versus a legacy
-// re-serialization) must not count as the same stored conversation.
-func contentHash(conv *model.Conversation) (string, error) {
-	shallow := *conv
-	shallow.RawEvents = nil
-	b, err := json.Marshal(&shallow)
-	if err != nil {
-		return "", fmt.Errorf("hash %s: %w", conv.SourceNativeID, err)
-	}
-	h := sha256.New()
-	h.Write([]byte(hashVersion + "\x00"))
-	h.Write(b)
-	for _, raw := range conv.RawEvents {
-		h.Write([]byte{0})
-		h.Write(raw)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // jsonText encodes a JSON column value. An empty map is NULL unless keepEmpty
