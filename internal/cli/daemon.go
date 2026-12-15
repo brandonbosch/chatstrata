@@ -94,7 +94,7 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 	}
 	runStart := time.Now()
 
-	a, err := openArchive(e, db)
+	a, err := openArchiveNoCatchUp(e, db)
 	if err != nil {
 		return err
 	}
@@ -133,25 +133,36 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 	}
 	phase("collect", start, a.store)
 
-	start = time.Now()
-	stats, err := a.proj.CatchUp(e.ctx, false, e.stderr)
+	pending, err := a.proj.HasPendingSegments(e.ctx)
 	if err != nil {
 		return err
 	}
-	phase("project", start, a.store)
-	if debug {
-		logger.Printf("debug: project: segments=%d stored=%d removed=%d redacted=%d labels=%d reindexed=%t failed=%d",
-			stats.Segments, stats.Stored, stats.Removed, stats.Redacted, stats.Labels, stats.Reindexed, stats.Failed)
-	}
-	if stats.Stored > 0 {
-		logger.Printf("archive: %d conversations updated", stats.Stored)
+	runProject := func(s *store.Store, proj *project.Projector) (project.Stats, error) {
+		start := time.Now()
+		stats, err := proj.CatchUp(e.ctx, false, e.stderr)
+		if err != nil {
+			return stats, err
+		}
+		phase("project", start, s)
+		if debug {
+			logger.Printf("debug: project: segments=%d stored=%d removed=%d redacted=%d labels=%d reindexed=%t failed=%d",
+				stats.Segments, stats.Stored, stats.Removed, stats.Redacted, stats.Labels, stats.Reindexed, stats.Failed)
+		}
+		if stats.Stored > 0 {
+			logger.Printf("archive: %d conversations updated", stats.Stored)
+		}
+		return stats, nil
 	}
 
 	space, err := devsync.Load(a.log.Root, a.log.Identity.Space)
 	if errors.Is(err, devsync.ErrNotPaired) {
-		return nil
+		_, err := runProject(a.store, a.proj)
+		return err
 	}
 	if err != nil {
+		if _, perr := runProject(a.store, a.proj); perr != nil {
+			return perr
+		}
 		return err
 	}
 	// Sync only moves immutable log segments. A slow or unavailable relay
@@ -164,17 +175,17 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 	phase("close", start, nil)
 
 	start = time.Now()
-	res, err := devsync.NewClient(space).Sync(e.ctx, a.log)
+	res, syncErr := devsync.NewClient(space).Sync(e.ctx, a.log)
 	phase("sync", start, nil)
-	recordSync(e, a.log.Root, err)
-	if err != nil {
+	recordSync(e, a.log.Root, syncErr)
+	if syncErr != nil {
 		// The relay being away is normal: keep collecting, sync next time.
-		logger.Print(syncFailure(a.log.Root, err))
-		return nil
+		logger.Print(syncFailure(a.log.Root, syncErr))
 	}
-	stats.Stored, stats.Removed = 0, 0
-	if res.Downloaded > 0 {
-		start = time.Now()
+	// Project local and synced segments together in one catch-up. If the
+	// relay was away, still project anything local that changed.
+	var stats project.Stats
+	if pending || res.Downloaded > 0 {
 		s, err := store.Open(e.ctx, a.store.Path)
 		if err != nil {
 			return err
@@ -184,13 +195,12 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 		if err != nil {
 			return err
 		}
-		stats, err = proj.CatchUp(e.ctx, false, e.stderr)
+		stats, err = runProject(s, proj)
 		if err != nil {
 			return err
 		}
-		phase("sync project", start, s)
 	}
-	if res.Uploaded+res.Downloaded > 0 {
+	if syncErr == nil && res.Uploaded+res.Downloaded > 0 {
 		logger.Printf("sync: uploaded %d, downloaded %d segments, %d conversations updated",
 			res.Uploaded, res.Downloaded, stats.Stored+stats.Removed)
 	}

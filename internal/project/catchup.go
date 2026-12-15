@@ -30,6 +30,31 @@ type Stats struct {
 	Reindexed bool
 }
 
+// HasPendingSegments reports whether any segment in the log hasn't been
+// indexed yet, without reading or projecting it.
+func (p *Projector) HasPendingSegments(ctx context.Context) (bool, error) {
+	indexed, err := p.Store.IndexedSegments(ctx)
+	if err != nil {
+		return false, err
+	}
+	devices, err := p.Log.Devices()
+	if err != nil {
+		return false, err
+	}
+	for _, device := range devices {
+		segs, err := p.Log.Segments(device)
+		if err != nil {
+			return false, err
+		}
+		for _, seg := range segs {
+			if _, ok := indexed[seg.Path]; !ok {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // CatchUp indexes every segment the archive hasn't seen yet, from any device,
 // and re-projects the conversations they touch. It is how the archive
 // recovers from a crash between writing the log and updating the
@@ -44,6 +69,10 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 	if err != nil {
 		return stats, err
 	}
+	indexed, err := p.Store.IndexedSegments(ctx)
+	if err != nil {
+		return stats, err
+	}
 	var affected []obslog.Key
 	seen := map[obslog.Key]bool{}
 	for _, device := range devices {
@@ -52,11 +81,7 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			return stats, err
 		}
 		for _, seg := range segs {
-			done, err := p.Store.IsSegmentIndexed(ctx, seg.Path)
-			if err != nil {
-				return stats, err
-			}
-			if done {
+			if _, done := indexed[seg.Path]; done {
 				continue
 			}
 			var rows []store.IndexedObservation
@@ -77,6 +102,7 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			if err != nil {
 				return stats, err
 			}
+			indexed[seg.Path] = struct{}{}
 			stats.Segments++
 			for _, k := range keys {
 				if !seen[k] {
@@ -147,7 +173,7 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			}
 			stats.Reindexed = true
 		} else {
-			exists, indexed, pending, err := p.Store.FTSCoverage(ctx)
+			exists, indexed, pending, err := p.Store.FTSStatus(ctx)
 			if err != nil {
 				return stats, fmt.Errorf("check search index: %w", err)
 			}

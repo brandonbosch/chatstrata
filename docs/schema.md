@@ -133,8 +133,9 @@ Retained for compatibility. Go does not generate or migrate embeddings.
   `redact purge --hard`; the collector re-applies the policy to future source
   bytes for those conversations.
 - `indexed_segments`: segments already projected; rebuild derives this again.
-- `collector_state`: this device's last logged length, hash, and mtime per
-  source/scope/locator. A rebuild can reconstruct content without this cache.
+- `collector_state`: this device's last logged length, hash, mtime, and source
+  version token (nullable, ADR 0010) per source/scope/locator. A rebuild can
+  reconstruct content without this cache.
 - `divergences`: fork and branch message IDs plus device provenance when
   observations disagree.
 - `redaction_runs`: one row per append-only redaction run, with its version and

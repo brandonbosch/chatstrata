@@ -31,19 +31,22 @@ func discoverV2(ctx context.Context, db *sql.DB, path string) ([]model.Handle, e
 	if err != nil {
 		return nil, fmt.Errorf("read sessions from %s: %w", path, err)
 	}
+	versions, err := srcutil.QuerySessionVersions(ctx, db, `
+		SELECT session_id,
+		       count(*) || ':' || coalesce(max(rowid), 0) || ':' || coalesce(sum(time_updated), 0) || ':' || coalesce(sum(time_created), 0) || ':' || coalesce(max(seq), 0) AS version
+		FROM session_message GROUP BY session_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read message versions from %s: %w", path, err)
+	}
 	handles := make([]model.Handle, 0, len(sessions))
 	for _, s := range sessions {
 		id := fmt.Sprint(s.Get("id"))
-		doc := documentV2{Session: s}
-		if doc.Messages, err = srcutil.QueryRows(ctx, db,
-			"SELECT * FROM session_message WHERE session_id = ? ORDER BY seq", id); err != nil {
-			return nil, fmt.Errorf("read messages of %s: %w", id, err)
-		}
-		content, err := json.Marshal(doc)
-		if err != nil {
-			return nil, err
-		}
-		handles = append(handles, model.Handle{SourceNativeID: id, Path: path, Content: content})
+		version := s.Fingerprint() + "|" + versions[id]
+		sid := id
+		handles = append(handles, model.Handle{
+			SourceNativeID: id, Path: path, Version: version,
+			Load: func() ([]byte, error) { return loadV2(context.Background(), path, sid) },
+		})
 	}
 	return handles, nil
 }

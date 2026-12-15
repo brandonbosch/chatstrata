@@ -35,8 +35,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/klauspost/compress/zstd"
 )
 
 // FormatVersion is written into every observation.
@@ -373,23 +371,7 @@ func (l *Log) AdoptSpace(space string) error {
 	return writeFileAtomic(filepath.Join(l.Root, "identity.json"), append(b, '\n'))
 }
 
-var (
-	encoderOnce sync.Once
-	encoder     *zstd.Encoder
-	decoderOnce sync.Once
-	decoder     *zstd.Decoder
-	crcTable    = crc32.MakeTable(crc32.Castagnoli)
-)
-
-func zstdEncoder() *zstd.Encoder {
-	encoderOnce.Do(func() { encoder, _ = zstd.NewWriter(nil) })
-	return encoder
-}
-
-func zstdDecoder() *zstd.Decoder {
-	decoderOnce.Do(func() { decoder, _ = zstd.NewReader(nil) })
-	return decoder
-}
+var crcTable = crc32.MakeTable(crc32.Castagnoli)
 
 const segmentMagic = "CHATSTRATA-SEG1\n"
 
@@ -432,7 +414,10 @@ func encodeSegment(rel string, obs []*Observation, space string) ([]byte, []Loca
 		if err != nil {
 			return nil, nil, fmt.Errorf("encode observation: %w", err)
 		}
-		compressed := zstdEncoder().EncodeAll(o.Content, nil)
+		compressed, err := compressContent(o.Content)
+		if err != nil {
+			return nil, nil, fmt.Errorf("compress observation: %w", err)
+		}
 		locations[i] = Location{Segment: rel, Position: int64(buf.Len())}
 
 		var prefix [12]byte

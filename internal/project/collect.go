@@ -175,15 +175,25 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 	mtime := float64(fi.ModTime().UnixNano()) / 1e9
 	// The mtime shortcut only holds for one file per conversation. A shared
 	// database's mtime can stay put while new rows sit in its write-ahead
-	// log, and its handles carry their content already, so those are
-	// compared by content.
-	if incremental && known && h.Content == nil && prev.Mtime != nil && *prev.Mtime == mtime {
+	// log, so shared-store handles carry a version token and load content on
+	// demand instead.
+	if incremental && known && h.Content == nil && h.Load == nil && h.Version == "" &&
+		prev.Mtime != nil && *prev.Mtime == mtime {
+		c.skip = true
+		return c
+	}
+	if incremental && known && h.Version != "" && prev.Version == h.Version {
 		c.skip = true
 		return c
 	}
 	data := h.Content
 	if data == nil {
-		if data, err = os.ReadFile(h.Path); err != nil {
+		if h.Load != nil {
+			data, err = h.Load()
+		} else {
+			data, err = os.ReadFile(h.Path)
+		}
+		if err != nil {
 			c.err = err
 			return c
 		}
@@ -214,7 +224,7 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 		}
 	}
 	sum := sha256.Sum256(data)
-	c.state = store.CollectorState{Length: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Mtime: &mtime}
+	c.state = store.CollectorState{Length: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Mtime: &mtime, Version: h.Version}
 	if len(data) == 0 {
 		c.skip = true
 		return c

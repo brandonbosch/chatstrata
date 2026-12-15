@@ -45,4 +45,7 @@ func TestEmbeddedFTSLoadsWithoutInstall(t *testing.T) {
 	if exists, _, _, err := s.FTSCoverage(ctx); err != nil || !exists {
 		t.Fatalf("index after rebuild: exists=%v err=%v", exists, err)
 	}
+	if exists, _, pending, err := s.FTSStatus(ctx); err != nil || !exists || pending != 0 {
+		t.Fatalf("incremental status after rebuild: exists=%v pending=%d err=%v", exists, pending, err)
+	}
 }

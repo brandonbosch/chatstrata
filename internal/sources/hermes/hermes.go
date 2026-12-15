@@ -136,26 +136,61 @@ func discoverStore(s store) ([]model.Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the Hermes state database has no usable 'sessions' table: %s (%w)", s.path, err)
 	}
+	rows, err := srcutil.QueryRows(ctx, db, "SELECT * FROM sessions")
+	if err != nil {
+		return nil, fmt.Errorf("read sessions from %s: %w", s.path, err)
+	}
+	byID := make(map[string]srcutil.Row, len(rows))
+	for _, row := range rows {
+		byID[fmt.Sprint(row.Get("id"))] = row
+	}
+	versions, err := srcutil.QuerySessionVersions(ctx, db, `
+		SELECT session_id,
+		       count(*) || ':' || coalesce(max(id), 0) || ':' || coalesce(sum(timestamp), 0) || ':' || coalesce(sum(coalesce(active, 0)), 0) || ':' || coalesce(sum(coalesce(compacted, 0)), 0) AS version
+		FROM messages GROUP BY session_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read message versions from %s: %w", s.path, err)
+	}
 	handles := make([]model.Handle, 0, len(ids))
 	for _, row := range ids {
 		id := fmt.Sprint(row.Get("id"))
-		var doc document
-		sessions, err := srcutil.QueryRows(ctx, db, "SELECT * FROM sessions WHERE id = ?", id)
-		if err != nil || len(sessions) == 0 {
-			return nil, fmt.Errorf("read session %s from %s: %w", id, s.path, err)
+		session, ok := byID[id]
+		if !ok {
+			return nil, fmt.Errorf("read session %s from %s: no row", id, s.path)
 		}
-		doc.Session = sessions[0]
-		if doc.Messages, err = srcutil.QueryRows(ctx, db,
-			"SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp, id", id); err != nil {
-			return nil, fmt.Errorf("read messages of %s from %s: %w", id, s.path, err)
-		}
-		content, err := json.Marshal(doc)
-		if err != nil {
-			return nil, err
-		}
-		handles = append(handles, model.Handle{SourceNativeID: nativeID(s.profile, id), Path: s.path, Content: content})
+		version := session.Fingerprint() + "|" + versions[id]
+		sid := id
+		handles = append(handles, model.Handle{
+			SourceNativeID: nativeID(s.profile, id), Path: s.path, Version: version,
+			Load: func() ([]byte, error) { return loadSession(context.Background(), s.path, sid) },
+		})
 	}
 	return handles, nil
+}
+
+func loadSession(ctx context.Context, path, id string) ([]byte, error) {
+	db, err := srcutil.OpenSQLite(path)
+	if err != nil {
+		return nil, fmt.Errorf("the Hermes state database is not readable: %s (%w)", path, err)
+	}
+	defer func() { _ = db.Close() }()
+	sessions, err := srcutil.QueryRows(ctx, db, "SELECT * FROM sessions WHERE id = ?", id)
+	if err != nil {
+		return nil, fmt.Errorf("read session %s from %s: %w", id, path, err)
+	}
+	if len(sessions) == 0 {
+		return nil, fmt.Errorf("session %s is no longer in %s", id, path)
+	}
+	doc := document{Session: sessions[0]}
+	if doc.Messages, err = srcutil.QueryRows(ctx, db,
+		"SELECT * FROM messages WHERE session_id = ? ORDER BY timestamp, id", id); err != nil {
+		return nil, fmt.Errorf("read messages of %s from %s: %w", id, path, err)
+	}
+	content, err := json.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	return content, nil
 }
 
 var roles = map[string]model.Role{

@@ -37,13 +37,6 @@ func (Source) Version() string     { return "0.1.0" }
 // AppendOnly is false: a session is logged whole when it changes.
 func (Source) AppendOnly() bool { return false }
 
-// document is what the log holds for one session: its rows, as read.
-type document struct {
-	Session  srcutil.Row   `json:"session"`
-	Messages []srcutil.Row `json:"messages"`
-	Parts    []srcutil.Row `json:"parts"`
-}
-
 // Discover reads every session from the database. OpenCode 2.x keeps
 // sessions in session_v2 and session_message and leaves the 1.x tables
 // (session, message, part) frozen; it copies 1.x sessions into session_v2
@@ -87,25 +80,31 @@ func (Source) Discover(path string) ([]model.Handle, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read sessions from %s: %w", path, err)
 	}
+	msgVersions, err := srcutil.QuerySessionVersions(ctx, db, `
+		SELECT session_id,
+		       count(*) || ':' || coalesce(max(rowid), 0) || ':' || coalesce(sum(time_updated), 0) || ':' || coalesce(sum(time_created), 0) AS version
+		FROM message GROUP BY session_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read message versions from %s: %w", path, err)
+	}
+	partVersions, err := srcutil.QuerySessionVersions(ctx, db, `
+		SELECT session_id,
+		       count(*) || ':' || coalesce(max(rowid), 0) || ':' || coalesce(sum(time_updated), 0) || ':' || coalesce(sum(time_created), 0) AS version
+		FROM part GROUP BY session_id`)
+	if err != nil {
+		return nil, fmt.Errorf("read part versions from %s: %w", path, err)
+	}
 	for _, s := range sessions {
 		id := fmt.Sprint(s.Get("id"))
 		if inV2[id] {
 			continue
 		}
-		doc := document{Session: s}
-		if doc.Messages, err = srcutil.QueryRows(ctx, db,
-			"SELECT id, data, time_created FROM message WHERE session_id = ? ORDER BY time_created", id); err != nil {
-			return nil, fmt.Errorf("read messages of %s: %w", id, err)
-		}
-		if doc.Parts, err = srcutil.QueryRows(ctx, db,
-			"SELECT id, message_id, data, time_created FROM part WHERE session_id = ? ORDER BY time_created", id); err != nil {
-			return nil, fmt.Errorf("read parts of %s: %w", id, err)
-		}
-		content, err := json.Marshal(doc)
-		if err != nil {
-			return nil, err
-		}
-		handles = append(handles, model.Handle{SourceNativeID: id, Path: path, Content: content})
+		version := s.Fingerprint() + "|" + msgVersions[id] + "|" + partVersions[id]
+		sid := id
+		handles = append(handles, model.Handle{
+			SourceNativeID: id, Path: path, Version: version,
+			Load: func() ([]byte, error) { return loadV1(context.Background(), path, sid) },
+		})
 	}
 	return handles, nil
 }

@@ -77,7 +77,11 @@ adapters hand the collector each conversation's bytes directly:
   (session, messages, parts) are serialized as one JSON document. The
   database is opened read-only. Its mtime isn't used to skip unchanged
   sessions, because SQLite can hold new rows in its write-ahead log without
-  touching the main file, so these sessions are compared by content.
+  touching the main file. Instead the adapter supplies a cheap version token
+  per session (the session row's fingerprint plus row counts, maximum rowids
+  and update-timestamp sums) and loads the document only when the token is
+  new; the content hash still suppresses a log entry when a changed token
+  serializes to the same bytes (ADR 0010).
 
 These sources, and `omp` (whose title slot is rewritten in place), are logged
 as snapshots. The log is written before `collector_state`; if a run

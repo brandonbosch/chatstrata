@@ -76,6 +76,15 @@ type Handle struct {
 	// a database). Path is then the shared file, and the collector logs
 	// Content instead of reading Path. Parse receives the same bytes.
 	Content []byte
+	// Version is a cheap source-supplied change token for a shared store (a
+	// database). When it matches the stored collector state, the collector
+	// skips the conversation without reading Content or calling Load. Empty
+	// for one-file-per-conversation sources, which use mtime.
+	Version string
+	// Load returns the conversation's bytes when Content is nil and the
+	// source keeps many conversations in one shared store. It is called only
+	// when there is no matching state. Path is then the shared store.
+	Load func() ([]byte, error)
 }
 
 // Checker is implemented by sources that can inspect their storage for signs

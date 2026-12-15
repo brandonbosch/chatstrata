@@ -17,11 +17,23 @@ type IndexedObservation struct {
 	Location obslog.Location
 }
 
-// IsSegmentIndexed reports whether catch-up already read a segment file.
-func (s *Store) IsSegmentIndexed(ctx context.Context, segment string) (bool, error) {
-	var n int
-	err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM indexed_segments WHERE segment = ?`, segment).Scan(&n)
-	return n > 0, err
+// IndexedSegments returns the segments catch-up has already read, so one
+// query covers the whole log instead of one query per segment.
+func (s *Store) IndexedSegments(ctx context.Context) (map[string]struct{}, error) {
+	rows, err := s.conn.QueryContext(ctx, `SELECT segment FROM indexed_segments`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]struct{}{}
+	for rows.Next() {
+		var segment string
+		if err := rows.Scan(&segment); err != nil {
+			return nil, err
+		}
+		out[segment] = struct{}{}
+	}
+	return out, rows.Err()
 }
 
 // IndexSegment records a segment's observations and marks the segment read,
@@ -142,15 +154,16 @@ func (s *Store) IsTombstoned(ctx context.Context, key obslog.Key) (bool, error) 
 
 // CollectorState is what this device last logged for one conversation.
 type CollectorState struct {
-	Length int64
-	SHA256 string
-	Mtime  *float64
+	Length  int64
+	SHA256  string
+	Mtime   *float64
+	Version string
 }
 
 // CollectorStates returns this device's collector state for a source.
 func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.Key]CollectorState, error) {
 	rows, err := s.conn.QueryContext(ctx, `
-		SELECT scope, locator, length, content_sha256, mtime FROM collector_state WHERE source_id = ?`, source)
+		SELECT scope, locator, length, content_sha256, mtime, version FROM collector_state WHERE source_id = ?`, source)
 	if err != nil {
 		return nil, err
 	}
@@ -160,13 +173,15 @@ func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.
 		var key obslog.Key
 		var st CollectorState
 		var mtime sql.NullFloat64
+		var version sql.NullString
 		key.Source = source
-		if err := rows.Scan(&key.Scope, &key.Locator, &st.Length, &st.SHA256, &mtime); err != nil {
+		if err := rows.Scan(&key.Scope, &key.Locator, &st.Length, &st.SHA256, &mtime, &version); err != nil {
 			return nil, err
 		}
 		if mtime.Valid {
 			st.Mtime = &mtime.Float64
 		}
+		st.Version = version.String
 		out[key] = st
 	}
 	return out, rows.Err()
@@ -175,8 +190,8 @@ func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.
 // SetCollectorState records what this device has logged for a conversation.
 func (s *Store) SetCollectorState(ctx context.Context, key obslog.Key, st CollectorState) error {
 	_, err := s.conn.ExecContext(ctx, `
-		INSERT OR REPLACE INTO collector_state (source_id, scope, locator, length, content_sha256, mtime)
-		VALUES (?, ?, ?, ?, ?, ?)`, key.Source, key.Scope, key.Locator, st.Length, st.SHA256, st.Mtime)
+		INSERT OR REPLACE INTO collector_state (source_id, scope, locator, length, content_sha256, mtime, version)
+		VALUES (?, ?, ?, ?, ?, ?, ?)`, key.Source, key.Scope, key.Locator, st.Length, st.SHA256, st.Mtime, st.Version)
 	return err
 }
 

@@ -40,6 +40,29 @@ func openArchive(e *env, db string) (*archive, error) {
 }
 
 func openArchiveAt(e *env, dbPath, logPath string) (*archive, error) {
+	a, err := openArchiveAtNoCatchUp(e, dbPath, logPath)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := a.proj.CatchUp(e.ctx, false, e.stderr); err != nil {
+		_ = a.Close()
+		return nil, err
+	}
+	return a, nil
+}
+
+// openArchiveNoCatchUp opens the archive without indexing pending segments.
+// The daemon collects first and runs one catch-up after the relay call, so
+// local and synced segments are projected together.
+func openArchiveNoCatchUp(e *env, db string) (*archive, error) {
+	dbPath, err := store.ResolvePath(db)
+	if err != nil {
+		return nil, err
+	}
+	return openArchiveAtNoCatchUp(e, dbPath, logDir(dbPath))
+}
+
+func openArchiveAtNoCatchUp(e *env, dbPath, logPath string) (*archive, error) {
 	s, err := store.Open(e.ctx, dbPath)
 	if err != nil {
 		if lockConflict(err) {
@@ -57,12 +80,7 @@ func openArchiveAt(e *env, dbPath, logPath string) (*archive, error) {
 		_ = s.Close()
 		return nil, err
 	}
-	a := &archive{store: s, log: l, proj: proj}
-	if _, err := a.proj.CatchUp(e.ctx, false, e.stderr); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	return a, nil
+	return &archive{store: s, log: l, proj: proj}, nil
 }
 
 func (a *archive) Close() error { return a.store.Close() }

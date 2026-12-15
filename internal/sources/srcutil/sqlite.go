@@ -3,7 +3,9 @@ package srcutil
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -62,6 +64,32 @@ func (r Row) MarshalJSON() ([]byte, error) {
 	}
 	b.WriteByte('}')
 	return b.Bytes(), nil
+}
+
+// Fingerprint is a short hash of the row's columns and values, used as the
+// session part of a version token without serializing the row.
+func (r Row) Fingerprint() string {
+	h := sha256.New()
+	for i, c := range r.cols {
+		h.Write([]byte(c))
+		h.Write([]byte{0})
+		_, _ = fmt.Fprintf(h, "%T:%v\x00", r.vals[i], r.vals[i])
+	}
+	return hex.EncodeToString(h.Sum(nil)[:12])
+}
+
+// QuerySessionVersions maps the session_id and version columns of a query's
+// rows to version strings. Sources define the aggregate expression.
+func QuerySessionVersions(ctx context.Context, db *sql.DB, query string) (map[string]string, error) {
+	rows, err := QueryRows(ctx, db, query)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(rows))
+	for _, r := range rows {
+		out[fmt.Sprint(r.Get("session_id"))] = fmt.Sprint(r.Get("version"))
+	}
+	return out, nil
 }
 
 // QueryRows runs a query and returns its rows.

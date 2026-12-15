@@ -223,9 +223,15 @@ func (s *Store) InstallFTS(ctx context.Context) error {
 // RebuildFTS recreates the full-text index over content_blocks.text, with the
 // same settings as the Python implementation.
 func (s *Store) RebuildFTS(ctx context.Context) error {
-	_, err := s.conn.ExecContext(ctx,
-		`PRAGMA create_fts_index('content_blocks', 'id', 'text', stemmer='porter', stopwords='english', overwrite=1)`)
-	return err
+	if _, err := s.conn.ExecContext(ctx,
+		`PRAGMA create_fts_index('content_blocks', 'id', 'text', stemmer='porter', stopwords='english', overwrite=1)`); err != nil {
+		return err
+	}
+	var indexed int64
+	if err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM fts_main_content_blocks.docs`).Scan(&indexed); err != nil {
+		return fmt.Errorf("count search index documents: %w", err)
+	}
+	return s.writeFTSMeta(ctx, indexed, 0)
 }
 
 // FTSCoverage reports how much of content_blocks the full-text index covers:
