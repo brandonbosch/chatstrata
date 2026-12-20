@@ -5,7 +5,7 @@ site_author = "Brandon Bosch"
 site_url = "https://chatstrata.sprawlcommons.com/"
 repo_url = "https://github.com/brandonbosch/chatstrata"
 nav = [
-  { "Home" = "index.md" },
+  { "Overview" = "overview.md" },
   { "Get started" = "getting-started.md" },
   { "Sources" = "sources.md" },
   { "Collection and recovery" = "ingestion.md" },
@@ -20,21 +20,24 @@ nav = [
   { "CLI reference" = "cli.md" },
   { "Add an adapter" = "adapters.md" },
 ]
+extra_css = ["stylesheets/extra.css"]
+
 [project.theme]
 logo = "images/chatstrata.svg"
 favicon = "images/chatstrata.svg"
-features = ["content.code.copy", "navigation.sections", "navigation.footer", "search.highlight"]
+features = ["content.code.copy", "navigation.sections", "navigation.footer", "navigation.top", "search.highlight", "toc.follow"]
 [project.theme.font]
 text = false
 code = false
+# Dark only: one palette, no toggle. "custom" tells the theme that the
+# primary and accent colors come from stylesheets/extra.css.
 [[project.theme.palette]]
 scheme = "slate"
-toggle.icon = "lucide/moon"
-toggle.name = "Switch to light mode"
-[[project.theme.palette]]
-scheme = "default"
-toggle.icon = "lucide/sun"
-toggle.name = "Switch to dark mode"
+primary = "custom"
+accent = "custom"
+[project.markdown_extensions.attr_list]
+[project.markdown_extensions.md_in_html]
+[project.markdown_extensions.admonition]
 [project.markdown_extensions.toc]
 permalink = true
 [project.markdown_extensions.tables]

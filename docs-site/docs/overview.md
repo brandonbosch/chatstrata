@@ -2,6 +2,8 @@
 title: Overview
 ---
 
+<div class="strata-masthead">chatstrata &nbsp; / &nbsp; field guide</div>
+
 # Every conversation leaves a layer.
 
 chatstrata collects your AI conversations from Claude Code, Codex, OpenCode,
@@ -9,6 +11,8 @@ Oh My Pi, Hermes and claude.ai into one archive on your disk. Your agents read
 it with SQL. A decision model can label it, so you can pull evals and training
 data from the work you actually did. One Go binary; nothing leaves your machine
 unless you send it.
+
+[Get started →](getting-started.md){ .md-button } &nbsp; [Build an eval from your history ↗](evals.md)
 
 ## Install
 
@@ -34,16 +38,21 @@ Use `codex` or `claude-desktop` in place of `claude-code` for those clients.
 
 ## What do you want to do?
 
-- **Search your history.** Find the session where you fixed that migration.
-  [Search and SQL](querying.md)
-- **Give an agent your past.** Let it read every session through read-only
-  SQL. [Connect an agent](mcp.md)
-- **Label your sessions.** Have Jev answer typed questions about each session,
-  prompt or tool call. [Labeling](labeling.md)
-- **Build an eval from real work.** Find replayable tasks and the prompts that
-  started them. [Evals from your history](evals.md)
-- **Keep secrets out.** Redact keys and personal details before text leaves,
-  or scrub the archive itself. [Redaction](redaction.md)
+<div class="routes" markdown="1">
+
+[**Search your history** Find the session where you fixed that migration.](querying.md)
+
+[**Give an agent your past** Let it read every session through read-only SQL.](mcp.md)
+
+[**Label your sessions** Have Jev answer typed questions about each session, prompt or tool call.](labeling.md)
+
+[**Build an eval from real work** Find replayable tasks and the prompts that started them.](evals.md)
+
+[**Keep secrets out** Redact keys and personal details before text leaves, or scrub the archive.](redaction.md)
+
+[**Bring your old archive** Import a Python-era archive without Python.](migrations.md)
+
+</div>
 
 ## How it works
 

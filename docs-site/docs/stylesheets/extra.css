@@ -1,0 +1,499 @@
+/* chatstrata docs: the landing page's dark ground, made quiet enough to read in.
+   One rule, borrowed from construct: no panels. Structure comes from type,
+   space and the ≡ mark, never from boxes, borders or filled surfaces. */
+
+@font-face {
+  font-family: "JetBrains Mono";
+  /* the landing page's copy at the site root (scripts/build-site.sh overlays it);
+     a plain `zensical serve` falls back to the system monospace */
+  src: url("../mono.ttf") format("truetype");
+  font-display: swap;
+  font-weight: 100 800;
+}
+
+:root,
+[data-md-color-scheme="slate"] {
+  /* the landing page's palette (site/landing.css) */
+  --void: #050a0a;
+  --fg: #d3e2db;
+  --bright: #eef6f1;
+  --prose: #b3c4bd;
+  --soft: #93a7a0;
+  --dim: #6c807a;
+  --faint: #45554f;
+  --rule: #15201e;
+  --mint: #9fcab7;
+  --mint-rgb: 159, 202, 183;
+  --teal: #6cc4b9;
+  --sand: #d9c79e;
+  --clay: #c99382;
+  --amber: #e0a458;
+  --ice: #8cc8ff;
+
+  --md-text-font: "JetBrains Mono";
+  --md-code-font: "JetBrains Mono";
+
+  --md-default-bg-color: var(--void);
+  --md-default-bg-color--light: #0a1211;
+  --md-default-bg-color--lighter: #0e1817;
+  --md-default-bg-color--lightest: #131e1c;
+  --md-default-fg-color: var(--fg);
+  --md-default-fg-color--light: var(--soft);
+  --md-default-fg-color--lighter: var(--dim);
+  --md-default-fg-color--lightest: var(--faint);
+
+  --md-primary-fg-color: var(--mint);
+  --md-primary-fg-color--light: var(--teal);
+  --md-primary-fg-color--dark: var(--mint);
+  --md-primary-bg-color: var(--fg);
+  --md-primary-bg-color--light: var(--soft);
+  --md-accent-fg-color: var(--bright);
+  --md-accent-fg-color--transparent: rgba(var(--mint-rgb), 0.08);
+  --md-accent-bg-color: var(--void);
+  --md-typeset-a-color: var(--mint);
+
+  --md-code-bg-color: #081010;
+  --md-code-fg-color: var(--fg);
+  --md-code-hl-color: rgba(var(--mint-rgb), 0.12);
+  --md-code-hl-color--light: rgba(var(--mint-rgb), 0.06);
+  --md-code-hl-keyword-color: var(--teal);
+  --md-code-hl-string-color: var(--sand);
+  --md-code-hl-number-color: var(--clay);
+  --md-code-hl-special-color: var(--amber);
+  --md-code-hl-function-color: var(--ice);
+  --md-code-hl-constant-color: var(--amber);
+  --md-code-hl-name-color: var(--fg);
+  --md-code-hl-operator-color: var(--soft);
+  --md-code-hl-punctuation-color: var(--soft);
+  --md-code-hl-comment-color: #5b6e68;
+  --md-code-hl-generic-color: var(--soft);
+  --md-code-hl-variable-color: var(--sand);
+
+  --md-footer-bg-color: transparent;
+  --md-footer-bg-color--dark: transparent;
+  --md-footer-fg-color: var(--soft);
+  --md-footer-fg-color--light: var(--dim);
+  --md-footer-fg-color--lighter: var(--faint);
+  --md-typeset-table-color: var(--rule);
+  --md-typeset-mark-color: rgba(224, 164, 88, 0.22);
+  --md-shadow-z1: none;
+  --md-shadow-z2: none;
+  --md-shadow-z3: none;
+}
+
+/* The ground: one faint glow far off, and a band of word-sized dashes along the
+   right edge, fading in from nothing. Fixed, so the page drifts over them. */
+html {
+  background:
+    radial-gradient(ellipse 60% 45% at 95% -10%, rgba(var(--mint-rgb), 0.06), transparent 70%),
+    radial-gradient(ellipse 50% 40% at -10% 110%, rgba(217, 199, 158, 0.035), transparent 70%),
+    var(--void);
+  background-attachment: fixed;
+}
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: url("strata.svg") 0 0 / 640px 176px repeat;
+  opacity: 0.16;
+  -webkit-mask-image: linear-gradient(100deg, transparent 62%, #000 96%);
+  mask-image: linear-gradient(100deg, transparent 62%, #000 96%);
+}
+body,
+.md-container,
+.md-main,
+.md-footer,
+.md-footer-meta {
+  background: transparent;
+}
+
+/* ---- header: no bar, the page fades out beneath it ---- */
+.md-header {
+  background: linear-gradient(var(--void) 55%, rgba(5, 10, 10, 0));
+  box-shadow: none;
+  border: 0;
+  color: var(--fg);
+}
+.md-header--shadow {
+  box-shadow: none;
+}
+.md-header__title {
+  font-size: 0.72rem;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+.md-header__topic:first-child {
+  font-weight: 400;
+}
+.md-header__source,
+.md-source {
+  color: var(--dim);
+}
+.md-search__button,
+.md-search__form {
+  background: transparent;
+  border: 0;
+  color: var(--dim);
+  box-shadow: none;
+}
+.md-search__button:hover,
+.md-search__form:hover {
+  background: transparent;
+  color: var(--mint);
+}
+.md-tabs {
+  background: transparent;
+  border: 0;
+}
+
+/* ---- navigation: a column of quiet words; the page you're on gets the ≡ ---- */
+.md-nav {
+  font-size: 0.66rem;
+  line-height: 1.6;
+}
+.md-nav__link {
+  color: var(--dim);
+}
+.md-nav__link:hover,
+.md-nav__link:focus {
+  color: var(--mint);
+}
+.md-nav__link--active,
+.md-nav--primary .md-nav__item .md-nav__link--active {
+  color: var(--bright);
+  background: transparent;
+}
+.md-nav--primary .md-nav__link--active:not(.md-nav__container) > .md-ellipsis::before {
+  content: "≡";
+  color: var(--mint);
+  margin-right: 0.6em;
+}
+.md-nav__item--section > .md-nav__link,
+.md-nav__item--section > label.md-nav__link,
+.md-nav__title {
+  color: var(--faint);
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-transform: lowercase;
+  box-shadow: none;
+  background: transparent;
+}
+.md-nav--secondary .md-nav__title {
+  color: var(--faint);
+}
+@media screen and (min-width: 76.25em) {
+  .md-nav--secondary .md-nav__title,
+  .md-nav--primary .md-nav__title {
+    background: transparent;
+    box-shadow: none;
+  }
+}
+.md-sidebar__scrollwrap {
+  scrollbar-color: var(--rule) transparent;
+  scrollbar-width: thin;
+}
+/* the mobile drawer needs a floor to stand on */
+@media screen and (max-width: 76.234375em) {
+  .md-nav--primary,
+  .md-nav--primary .md-nav,
+  .md-nav--primary .md-nav__title {
+    background: var(--void);
+  }
+}
+
+/* ---- prose ---- */
+.md-typeset {
+  font-size: 0.74rem;
+  line-height: 1.8;
+  color: var(--prose);
+}
+.md-typeset p,
+.md-typeset li,
+.md-typeset dd {
+  color: var(--prose);
+}
+.md-typeset strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3,
+.md-typeset h4 {
+  color: var(--bright);
+  letter-spacing: -0.035em;
+}
+.md-typeset h1 {
+  font-size: clamp(1.7rem, 3.6vw, 2.5rem);
+  font-weight: 250;
+  line-height: 1.08;
+  margin: 0.4em 0 0.7em;
+}
+.md-typeset h2 {
+  font-size: 1.2rem;
+  font-weight: 300;
+  margin-top: 2.4em;
+}
+.md-typeset h2::before {
+  content: "≡";
+  color: var(--mint);
+  font-size: 0.62em;
+  vertical-align: 0.2em;
+  margin-right: 0.8em;
+  letter-spacing: 0;
+}
+.md-typeset h3 {
+  font-size: 0.86rem;
+  font-weight: 500;
+  color: var(--fg);
+  margin-top: 2em;
+}
+.md-typeset h4 {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--soft);
+}
+.md-typeset .headerlink {
+  color: var(--faint);
+}
+.md-typeset .headerlink:hover {
+  color: var(--mint);
+}
+.md-typeset a {
+  color: var(--mint);
+  text-decoration: none;
+}
+.md-typeset a:hover,
+.md-typeset a:focus {
+  color: var(--bright);
+}
+.md-typeset hr {
+  border-bottom: 1px solid var(--rule);
+}
+.md-typeset blockquote {
+  border-left: 1px solid var(--mint);
+  color: var(--soft);
+  background: transparent;
+  padding: 0 0 0 1.1em;
+}
+.md-typeset ul li::marker {
+  color: var(--faint);
+}
+.md-typeset ol li::marker {
+  color: var(--dim);
+}
+
+/* ---- code: inline is a tint of sand; blocks are a slightly deeper ground ---- */
+.md-typeset code {
+  color: var(--sand);
+  background: rgba(217, 199, 158, 0.06);
+  border: 0;
+  border-radius: 2px;
+  padding: 0.05em 0.35em;
+  font-size: 0.92em;
+}
+.md-typeset a code {
+  color: inherit;
+}
+.md-typeset pre > code,
+.md-typeset .highlight > pre > code {
+  color: var(--fg);
+  background: var(--md-code-bg-color);
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 0.68rem;
+  line-height: 1.7;
+  padding: 1.1em 1.3em;
+}
+.md-typeset .highlight,
+.md-typeset .highlight pre {
+  border-radius: 0;
+}
+.md-code__button,
+.md-clipboard {
+  color: var(--faint);
+  background: transparent;
+}
+.md-code__button:hover,
+.md-code__button:focus,
+.md-clipboard:hover,
+.md-clipboard:focus {
+  color: var(--mint);
+  background: transparent;
+}
+.md-code__nav {
+  background: transparent;
+}
+
+/* ---- admonitions and details: a single thread of colour, no box ---- */
+.md-typeset .admonition,
+.md-typeset details {
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--mint);
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 0.72rem;
+  padding: 0 0 0 1.1em;
+  margin: 1.8em 0;
+}
+.md-typeset .admonition-title,
+.md-typeset summary {
+  background: transparent !important;
+  border: 0;
+  color: var(--soft);
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: lowercase;
+  padding-left: 1.8em;
+  margin: 0 0 0.2em;
+}
+.md-typeset .admonition-title::before,
+.md-typeset summary::before {
+  left: 0;
+}
+.md-typeset :is(.warning, .caution, .attention) {
+  border-left-color: var(--amber);
+}
+.md-typeset :is(.danger, .error, .failure) {
+  border-left-color: var(--clay);
+}
+.md-typeset :is(.tip, .success, .check) {
+  border-left-color: var(--teal);
+}
+
+/* ---- tables: rules only ---- */
+.md-typeset table:not([class]) {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 0.68rem;
+}
+.md-typeset table:not([class]) th {
+  background: transparent;
+  color: var(--soft);
+  font-weight: 500;
+  border-bottom: 1px solid var(--faint);
+}
+.md-typeset table:not([class]) td {
+  border-top: 1px solid var(--rule);
+}
+/* the first column names things (a pack, a flag, a column); keep each name whole */
+.md-typeset table:not([class]) td:first-child code {
+  white-space: nowrap;
+}
+.md-typeset table:not([class]) td:not(:first-child) code {
+  overflow-wrap: anywhere;
+}
+.md-typeset table:not([class]) tr:hover {
+  background: rgba(var(--mint-rgb), 0.03);
+  box-shadow: none;
+}
+
+/* ---- the home page's pieces ---- */
+.strata-masthead {
+  font-size: 0.6rem;
+  color: var(--faint);
+  letter-spacing: 0.16em;
+  text-transform: lowercase;
+}
+.strata-masthead::before {
+  content: "≡";
+  color: var(--mint);
+  margin-right: 1em;
+  letter-spacing: 0;
+}
+.md-typeset a.md-button {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  color: var(--fg);
+  font-weight: 400;
+}
+.md-typeset a.md-button::before {
+  content: "› ";
+  color: var(--mint);
+}
+.md-typeset a.md-button:hover,
+.md-typeset a.md-button:focus {
+  background: transparent;
+  color: var(--mint);
+}
+.md-typeset .routes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1.4em 2.4em;
+  margin: 1.4em 0;
+}
+.md-typeset .routes p {
+  margin: 0;
+}
+.md-typeset .routes a {
+  display: block;
+  color: var(--dim);
+  font-size: 0.7rem;
+  line-height: 1.7;
+}
+.md-typeset .routes strong {
+  display: block;
+  color: var(--fg);
+  font-weight: 500;
+  margin-bottom: 0.15em;
+}
+.md-typeset .routes strong::before {
+  content: "≡";
+  color: var(--mint);
+  margin-right: 0.8em;
+}
+.md-typeset .routes a:hover strong,
+.md-typeset .routes a:focus-visible strong {
+  color: var(--mint);
+}
+
+/* ---- footer ---- */
+.md-footer,
+.md-footer-meta {
+  border: 0;
+}
+.md-copyright,
+.md-footer__link {
+  color: var(--faint);
+}
+
+::selection {
+  background: rgba(var(--mint-rgb), 0.24);
+  color: var(--bright);
+}
+
+/* Without the right-hand sidebar the text reaches the edge, so the dashes go. */
+@media screen and (max-width: 76.234375em) {
+  body::before {
+    display: none;
+  }
+}
+
+/* Narrow screens: commands wrap rather than scroll away. */
+@media (max-width: 40rem) {
+  .md-typeset .highlight > pre > code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding-right: 2.4rem;
+  }
+}
+
+/* A page arrives the way the landing page's text does: slowly, once. */
+@media (prefers-reduced-motion: no-preference) {
+  .md-content__inner {
+    animation: arrive 900ms cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  }
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+  }
+}
