@@ -1,6 +1,6 @@
 [project]
 site_name = "chatstrata"
-site_description = "Your AI conversations, archived locally and queryable by your agents."
+site_description = "Your AI conversations, archived locally, labeled, and queryable by your agents."
 site_author = "Brandon Bosch"
 site_url = "https://chatstrata.sprawlcommons.com/"
 repo_url = "https://github.com/brandonbosch/chatstrata"
@@ -11,8 +11,11 @@ nav = [
   { "Collection and recovery" = "ingestion.md" },
   { "Connect an agent" = "mcp.md" },
   { "Search and SQL" = "querying.md" },
-  { "Schema" = "schema.md" },
+  { "Labeling" = "labeling.md" },
+  { "Evals from your history" = "evals.md" },
+  { "Redaction" = "redaction.md" },
   { "Privacy" = "privacy.md" },
+  { "Schema" = "schema.md" },
   { "Legacy migration" = "migrations.md" },
   { "CLI reference" = "cli.md" },
   { "Add an adapter" = "adapters.md" },

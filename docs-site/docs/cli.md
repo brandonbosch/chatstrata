@@ -10,6 +10,14 @@
 | `search TERMS` | Keyword search across archived text |
 | `stats` | Archive counts and source date ranges |
 | `analyze activity / tools / models / projects / conversations` | Built-in analyses |
+| `label packs` | List built-in and custom [labeling](labeling.md) packs |
+| `label run PACK \| --all` | Label targets with Jev through the redaction gate; `--dry-run` sends nothing |
+| `label summary PACK [--by DIM]` | Tally a pack's answers |
+| `label runs` / `label clear PACK --yes` | List recorded runs; delete a pack's labels |
+| `redact text TEXT` | Show what the [redaction](redaction.md) gate does to some text |
+| `redact rules` | List the rules in your policy |
+| `redact scan` / `redact apply` | Audit the archive; redact what queries see |
+| `redact purge --hard --yes` | Rewrite this device's log without the plaintext |
 | `doctor` | Source-format, pending-collection, archive, and sync-health checks |
 | `paths` | Archive, log, and data-directory locations |
 | `sources` | Built-in source adapters |
@@ -31,4 +39,6 @@ Most archive commands accept `--db PATH`. `CHATSTRATA_GO_DB` changes the default
 archive. `CHATSTRATA_DB` is used only to locate the old archive for legacy import.
 There is no `init` step: ingestion creates the archive and log as needed.
 
-Python-only `embed`, `redact`, and `label` commands are not available in v2.
+`TYPESAFE_API_KEY` is read by `label run`. `CHATSTRATA_REDACTION_CONFIG` and
+`CHATSTRATA_PACKS_DIR` point at a redaction policy and a custom packs
+directory. The Python-only `embed` command isn't available in v2.

@@ -40,6 +40,12 @@ Choose `claude-code` or `claude-desktop` instead of `codex` for those clients.
 Follow the printed instructions, then reconnect/restart the client so it sees
 the MCP tools. Ask the agent to call `get_schema` before writing queries.
 
+## Next
+
+- [Label your sessions](labeling.md) with Jev, then
+  [build evals from your history](evals.md).
+- [Set a redaction policy](redaction.md) before any text leaves your machine.
+
 ## Upgrade
 
 Re-run the installer, then `chatstrata schedule install` to restart the daemon
