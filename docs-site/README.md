@@ -27,9 +27,10 @@ from the repository root.
 
 The build overlays the standalone landing page in `../site/` on the generated
 documentation. Guides keep their existing paths (`/getting-started/`, `/mcp/`,
-and so on). The landing page uses local assets only: a WebGL2 scene, an SVG
-fallback, and the bundled OFL-licensed font. It respects reduced motion and
-provides a pause control. Palette preference is stored only in localStorage.
+and so on). The landing page uses local assets only: one 2D canvas script
+(`strata.mjs`) and the bundled OFL-licensed font. Each section arranges the same
+field of word-sized dashes into its own form. It respects reduced motion,
+provides a pause control, and stores nothing.
 
 The documentation workflow builds and checks the same installer copy before
 uploading its GitHub Pages artifact. Cloudflare deployment is separate unless

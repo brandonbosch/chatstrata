@@ -3,40 +3,106 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>chatstrata — your conversations, in layers</title>
-<meta name="description" content="Your AI conversations, archived locally and queryable by your agents. One Go binary. DuckDB, search, and MCP.">
-<meta name="theme-color" content="#060c0c">
+<title>chatstrata · every conversation leaves a layer</title>
+<meta name="description" content="Your AI conversations from every tool, archived on your disk and queryable by your agents. Label them with a decision model, redact the secrets, and build evals from what you actually did.">
+<meta name="theme-color" content="#050a0a">
 <link rel="icon" type="image/svg+xml" href="/images/chatstrata.svg">
 <link rel="preload" href="/mono.ttf" as="font" type="font/ttf" crossorigin>
 <link rel="stylesheet" href="/landing.css">
 <script type="module" src="/strata.mjs"></script>
 </head>
 <body>
-<canvas id="background" aria-hidden="true"></canvas>
 <canvas id="strata" aria-hidden="true"></canvas>
-<canvas id="bloom" aria-hidden="true"></canvas>
-<img class="fallback" src="/images/chatstrata.svg" alt="" aria-hidden="true">
-<div class="atmosphere" aria-hidden="true"></div>
-<div class="page">
-  <header class="bar">
-    <a class="brand" href="https://sprawlcommons.com" aria-label="Sprawl Commons home"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="m3 21 13-7 13 7-13 7Zm0-5 13-7 13 7-13 7Zm0-5 13-7 13 7-13 7Z"/></svg><span>sprawl<span class="slash">//</span>commons</span></a>
-    <nav aria-label="Main navigation"><a href="/getting-started/">docs</a><a href="https://github.com/brandonbosch/chatstrata">github <span aria-hidden="true">↗</span></a></nav>
-  </header>
-  <main class="hero">
-    <p class="kicker">AI conversations // locally archived</p>
-    <h1>chatstrata</h1>
-    <p class="lede">Every conversation leaves a layer.<br><b>Keep yours.</b> Collect across tools, search your history, and let your agents explore it.</p>
-    <div class="install"><span class="prompt" aria-hidden="true">$</span><code id="command">curl -fsSL https://chatstrata.sprawlcommons.com/install.sh | sh</code><button id="copy" type="button" hidden>copy</button></div>
-    <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
-    <div class="install-links"><a href="/install.sh">read the installer</a><a href="https://github.com/brandonbosch/chatstrata/releases/latest">download manually</a></div>
-    <p class="platforms">Linux x86-64 / arm64 · macOS Apple silicon</p>
-    <ul class="specs"><li><span>01</span>one binary, no runtime</li><li><span>02</span>your conversations, on disk</li><li><span>03</span>DuckDB + full-text search</li><li><span>04</span>MCP for your agents</li></ul>
-    <p class="sources">Claude Code · Codex · OpenCode · Oh My Pi · Hermes · claude.ai <a href="/sources/" aria-label="See supported sources">↗</a></p>
-  </main>
-  <footer class="footer"><a href="/privacy/">Local by default. Yours to keep.</a><button id="motion" type="button" aria-pressed="false" hidden>pause motion</button></footer>
-</div>
-<div class="scene-control" hidden><span class="scene-label" aria-hidden="true">conversation strata / 004</span><button id="separate" type="button" aria-pressed="false">separate the layers <span aria-hidden="true">↕</span></button></div>
-<div class="palettes" role="group" aria-label="Scene palette" hidden><button data-palette="mint" style="--swatch:#9fcab7" aria-label="Mint palette" aria-pressed="true"></button><button data-palette="lavender" style="--swatch:#b9aff5" aria-label="Lavender palette" aria-pressed="false"></button><button data-palette="ice" style="--swatch:#8cc8ff" aria-label="Ice palette" aria-pressed="false"></button></div>
-<dl class="hud" aria-hidden="true"><dt>layers</dt><dd>004</dd><dt>state</dt><dd id="state">aligned</dd><dt>archive</dt><dd>local</dd></dl>
+
+<nav aria-label="Main navigation">
+  <a class="brand" href="#"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="m3 21 13-7 13 7-13 7Zm0-5 13-7 13 7-13 7Zm0-5 13-7 13 7-13 7Z"/></svg>chatstrata</a>
+  <a href="/getting-started/">docs</a>
+  <a href="https://github.com/brandonbosch/chatstrata">github</a>
+  <a href="#install">install</a>
+</nav>
+
+<div class="hud" aria-hidden="true"><b id="hud-layer">layer 00</b><br><span id="hud-name">strata · every conversation</span></div>
+
+<main>
+  <section class="hero" data-form="0">
+    <div class="label r"><i>≡</i>chatstrata · v2</div>
+    <h1 class="r" style="--d:1">Every conversation<br>leaves a layer.</h1>
+    <p class="r" style="--d:2">chatstrata collects your AI conversations from every tool into one archive on your disk, and lets your agents dig through it with read-only SQL. One Go binary. Nothing leaves unless you send it.</p>
+    <div class="prompt r" style="--d:3"><span class="ps">$</span><code>curl -fsSL https://chatstrata.sprawlcommons.com/install.sh | sh<span class="cur"></span></code><button type="button" data-copy>copy</button></div>
+  </section>
+
+  <section data-form="1">
+    <div class="label r"><i>≡</i>six sources</div>
+    <h2 class="r" style="--d:1">Six tools.<br>One record.</h2>
+    <p class="r" style="--d:2">Claude Code, Codex, OpenCode, Oh My Pi, Hermes and claude.ai each keep history their own way, and some quietly delete it. A background collector copies every turn into an append-only log. The database is rebuilt from that log, so nothing you collect is lost to a bad upgrade.</p>
+    <div class="lines">
+      <div class="r" style="--d:3"><span class="ok">✓</span> <span class="k">sources </span> claude code · codex · opencode · oh my pi · hermes · claude.ai</div>
+      <div class="r" style="--d:4"><span class="ok">✓</span> <span class="k">log     </span> append-only; the database rebuilds from it</div>
+      <div class="r" style="--d:5"><span class="ok">✓</span> <span class="k">schedule</span> a background service collects as you work</div>
+      <div class="r" style="--d:6"><span class="ok">✓</span> <span class="k">sync    </span> encrypted before it leaves, between your own devices</div>
+    </div>
+  </section>
+
+  <section data-form="2">
+    <div class="label r"><i>≡</i>read-only sql</div>
+    <h2 class="r" style="--d:1">Your agents can<br>read the past.</h2>
+    <p class="r" style="--d:2">Connect an MCP client and it gets the schema, full-text search, and SQL over every session you have ever had. Queries are read-only and scoped to the archive, with file and network access switched off.</p>
+    <div class="lines">
+      <div class="r" style="--d:3"><span class="ice">›</span> <span class="k">which of last month’s sessions ended with failing tests?</span></div>
+      <div class="r" style="--d:4"><span class="mint">↳</span> query  conversations · messages · labels</div>
+      <div class="r" style="--d:5">  <span class="ok">✓</span> 14 sessions across 3 projects</div>
+      <div class="r" style="--d:6">  <span class="ok">✓</span> the same test command failed in 9 of them</div>
+    </div>
+  </section>
+
+  <section data-form="3">
+    <div class="label r"><i>≡</i>typesafe jev</div>
+    <h2 class="r" style="--d:1">Turn history<br>into data.</h2>
+    <p class="r" style="--d:2">A decision model, TypeSafe’s Jev, reads each session, prompt or tool call and answers typed questions about it. Was this real work? Did it finish? Could a test check the result? The answers land as rows beside your chats, so an agent can build <em>evals and training sets from what you actually did</em>.</p>
+    <div class="lines">
+      <div class="r" style="--d:3"><span class="sand">◆</span> <span class="k">session-triage      </span> real work, activity, domain, finished</div>
+      <div class="r" style="--d:4"><span class="sand">◆</span> <span class="k">user-turn-boundaries</span> your prompts, apart from harness wrappers</div>
+      <div class="r" style="--d:5"><span class="sand">◆</span> <span class="k">benchmark-candidacy </span> replayable tasks, scored for an eval</div>
+      <div class="r" style="--d:6"><span class="sand">◆</span> <span class="k">tool-failures       </span> sandboxed, rejected, or the agent’s mistake</div>
+    </div>
+    <div class="meta r" style="--d:7">packs are TOML · re-runs skip what’s labeled · <code>--dry-run</code> shows every byte first<br>labeling is the one feature that sends text off your machine: redacted excerpts, under a cost cap you set.</div>
+  </section>
+
+  <section data-form="4">
+    <div class="label r"><i>≡</i>redaction</div>
+    <h2 class="r" style="--d:1">Keys stay<br>buried.</h2>
+    <p class="r" style="--d:2">Every string passes a local gate before it goes anywhere. API keys, passwords, emails, IP addresses and home-directory names become typed placeholders. Detection is deterministic and offline, and if the gate fails, nothing is sent. The same rules scrub the archive itself, or redact new turns before they are written.</p>
+    <div class="lines">
+      <div class="r" style="--d:3"><span class="clay">sk-proj-4fTq9…   </span> <span class="dim">→</span> <span class="amber">[REDACTED:OPENAI_PROJECT_KEY]</span></div>
+      <div class="r" style="--d:4"><span class="clay">/Users/alice/src </span> <span class="dim">→</span> /Users/<span class="amber">[REDACTED:USERNAME]</span>/src</div>
+      <div class="r" style="--d:5"><span class="clay">alice@example.com</span> <span class="dim">→</span> <span class="amber">[REDACTED:EMAIL]</span></div>
+      <div class="r" style="--d:6"><span class="ok">✓</span> <span class="k">fail closed</span>  an error sends nothing</div>
+      <div class="r" style="--d:7"><span class="ok">✓</span> <span class="k">your rules </span>  regexes and word lists in TOML</div>
+    </div>
+    <div class="meta r" style="--d:8">redaction is not rotation: a key that reached a transcript should be rotated.</div>
+  </section>
+
+  <section class="install" id="install" data-form="5">
+    <div class="label r"><i>≡</i>install</div>
+    <h2 class="r" style="--d:1">Start keeping<br>layers.</h2>
+    <div class="prompt r" style="--d:2"><span class="ps">$</span><code>curl -fsSL https://chatstrata.sprawlcommons.com/install.sh | sh<span class="cur"></span></code><button type="button" data-copy>copy</button></div>
+    <div class="lines">
+      <div class="r" style="--d:3"><span class="mint">$</span> <span class="k">chatstrata ingest --auto         </span> collect what is already on disk</div>
+      <div class="r" style="--d:4"><span class="mint">$</span> <span class="k">chatstrata schedule install      </span> keep collecting in the background</div>
+      <div class="r" style="--d:5"><span class="mint">$</span> <span class="k">chatstrata mcp config claude-code</span> hand your agent the archive</div>
+    </div>
+    <div class="meta r" style="--d:6">linux x86-64 · arm64 · macOS apple silicon · no sudo · <a href="/install.sh">read the installer ↗</a> · <a href="https://github.com/brandonbosch/chatstrata/releases/latest">manual download ↗</a></div>
+  </section>
+</main>
+
+<footer>
+  <a href="/getting-started/">docs</a>
+  <a href="/privacy/">privacy</a>
+  <a href="https://github.com/brandonbosch/chatstrata">github</a>
+  <a href="https://github.com/brandonbosch/chatstrata/releases/latest">latest release ↗</a>
+  <a href="https://sprawlcommons.com">sprawl commons</a>
+  <span>MIT · no telemetry</span>
+  <button id="motion" type="button" aria-pressed="false" hidden>pause motion</button>
+</footer>
 </body>
 </html>
