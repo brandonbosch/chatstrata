@@ -9,8 +9,16 @@ import (
 )
 
 func runRedact(e *env, args []string) error {
-	if len(args) == 0 {
-		return usageError{msg: "redact requires a subcommand: text or rules"}
+	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+		_, _ = fmt.Fprintln(e.stdout, "Usage: chatstrata redact SUBCOMMAND [ARGS]...")
+		_, _ = fmt.Fprintln(e.stdout)
+		_, _ = fmt.Fprintln(e.stdout, "Subcommands:")
+		_, _ = fmt.Fprintln(e.stdout, "  text   Redact text with the local policy and print the result")
+		_, _ = fmt.Fprintln(e.stdout, "  rules  List the rules in the policy")
+		_, _ = fmt.Fprintln(e.stdout, "  scan   Count matches in the archive without changing it")
+		_, _ = fmt.Fprintln(e.stdout, "  apply  Redact the archive projection with a replayable overlay")
+		_, _ = fmt.Fprintln(e.stdout, "  purge  Rewrite this device's observation log without the plaintext")
+		return nil
 	}
 	switch args[0] {
 	case "text":

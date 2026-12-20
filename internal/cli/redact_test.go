@@ -140,3 +140,19 @@ projects = ["acme"]
 		t.Fatalf("out = %q", stdout.String())
 	}
 }
+
+// Every subcommand the dispatcher accepts is listed when redact is run bare or
+// with --help, which the error for an unknown subcommand points to.
+func TestRedactHelpListsEverySubcommand(t *testing.T) {
+	for _, args := range [][]string{{"redact"}, {"redact", "--help"}, {"redact", "-h"}} {
+		var stdout, stderr bytes.Buffer
+		if code := Run(context.Background(), args, &stdout, &stderr); code != 0 {
+			t.Fatalf("%v: code=%d stderr=%q", args, code, stderr.String())
+		}
+		for _, sub := range []string{"text", "rules", "scan", "apply", "purge"} {
+			if !strings.Contains(stdout.String(), "  "+sub+" ") {
+				t.Fatalf("%v: subcommand %q missing from usage:\n%s", args, sub, stdout.String())
+			}
+		}
+	}
+}
