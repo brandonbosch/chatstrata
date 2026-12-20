@@ -1,6 +1,6 @@
 # Schema
 
-**Schema version:** 5
+**Schema version:** 7
 
 chatstrata stores conversations in a normalized form designed to be source-agnostic.
 The same tables hold Claude Code sessions, Codex CLI sessions, and claude.ai
@@ -91,49 +91,64 @@ The adjacent observation log preserves collected bytes and is the source of
 truth for rebuilds. Back up the log; normalized tables alone are insufficient.
 
 ### `labels`
-Legacy classifier answer tables retained for SQL compatibility (schema v4).
-The Go application does not populate or migrate labels. One row
-per target × question; see [labeling.md](labeling.md) and
-[ADR 0004](https://github.com/brandonbosch/chatstrata/blob/main/docs/adr/0004-classifier-labels.md).
+Classifier answers written by `chatstrata label` (schema v4, freshness in v7).
+One row per target × question; see [labeling.md](labeling.md),
+[ADR 0004](https://github.com/brandonbosch/chatstrata/blob/main/docs/adr/0004-classifier-labels.md) and
+[ADR 0007](https://github.com/brandonbosch/chatstrata/blob/main/docs/adr/0007-go-classifier-labels.md). The append-only
+`chatstrata-go.labels/` sidecar is the source of truth and `rebuild` replays it.
+Labels from the Python application are not migrated.
 
 | column         | type        | notes                                                    |
 |----------------|-------------|----------------------------------------------------------|
 | pack           | VARCHAR     | question pack name (e.g. `tool-failures`)                |
-| target_kind    | VARCHAR     | `tool_call` / `message`                                  |
-| target_id      | VARCHAR     | `content_blocks.id` for tool calls, `messages.id` for messages |
+| target_kind    | VARCHAR     | `conversation` / `message` / `tool_call`                 |
+| target_id      | VARCHAR     | `conversations.id`, `messages.id` or `content_blocks.id` |
 | question       | VARCHAR     | question id within the pack                              |
 | answer_type    | VARCHAR     | `noul` / `choice` / `score`                              |
-| value          | DOUBLE      | noul probability or score expectation                   |
+| value          | DOUBLE      | noul probability, or score expectation (0 = first criterion) |
 | choice         | VARCHAR     | chosen option for choice answers                         |
 | confidence     | DOUBLE      | choice/score confidence; NULL for noul                   |
 | probabilities  | JSON        | full distribution for choice/score                       |
 | pack_version   | VARCHAR     | hash of the pack's questions; stale labels are re-run    |
 | model          | VARCHAR     | versioned model id that answered                        |
 | run_id         | VARCHAR     | -> label_runs.id                                         |
+| created_at     | TIMESTAMPTZ |                                                          |
+| target_fingerprint | VARCHAR | conversation content hash when labeled (v7); a change triggers re-labeling |
 
 Primary key `(pack, target_id, question)`.
 
 ### `label_runs`
-Legacy labeling-run metadata: pack, pack version, backend, model,
-start/finish time, items labelled, failures, and input tokens used.
+One row per labeling run: pack, pack version, backend, model, start/finish
+time, targets labeled, failures, input tokens used, and (v7) the
+`redaction_version` of the policy that redacted its requests.
 
 ### `message_embeddings`
 Retained for compatibility. Go does not generate or migrate embeddings.
 
-## Observation-log projection tables (v5)
+## Observation-log projection tables (v5, v6 redaction flag)
 
 - `observations`: source/scope/locator, device sequence, kind and byte range,
-  content hash, path/project hints, legacy flag, and segment/position provenance.
+  content hash, path/project hints, legacy flag, redacted flag, and
+  segment/position provenance. `redacted` marks content rewritten by
+  `redact purge --hard`; the collector re-applies the policy to future source
+  bytes for those conversations.
 - `indexed_segments`: segments already projected; rebuild derives this again.
 - `collector_state`: this device's last logged length, hash, and mtime per
   source/scope/locator. A rebuild can reconstruct content without this cache.
 - `divergences`: fork and branch message IDs plus device provenance when
   observations disagree.
+- `redaction_runs`: one row per append-only redaction run, with its version and
+  record count.
+- `redactions`: target kind/id, the input text hash, and payload-free spans.
+  The `chatstrata-go.redactions/` sidecar is the source of truth; these rows
+  let SQL audit the overlay and are replayed by `rebuild`.
 - `tool_calls` is a view over `content_blocks` of type `tool_use`, joining
   message and conversation information for analysis.
 
 The observation log is the source of truth. Do not edit the DuckDB projection
 as a way to change archived content: `rebuild` will overwrite those edits.
+Redactions are the exception because their append-only sidecar is replayed
+after every rebuild and re-ingest.
 
 ## Design principles
 

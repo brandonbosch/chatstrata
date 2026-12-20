@@ -1,8 +1,11 @@
 # PII sanitization
 
-chatstrata stores conversations as collected. It does not automatically redact
-PII, credentials, or other sensitive text. Local archives and observation logs
-are plaintext; optional relay sync encrypts segments before upload.
+chatstrata stores conversations as collected unless the redaction policy sets
+`collect = true`. Labeling requests always pass the egress gate below;
+redacting the archive itself is opt-in (`redact apply`, `redact purge`).
+Local archives and observation logs are otherwise plaintext; optional relay
+sync encrypts segments before upload. The user guide is
+`docs-site/docs/redaction.md`.
 
 The design is [ADR 0008](adr/0008-local-redaction-boundary.md). The secrets
 engine, deterministic PII recognizers, user-defined rules, and the labeling
