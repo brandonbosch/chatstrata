@@ -35,3 +35,10 @@ provides a pause control, and stores nothing.
 The documentation workflow builds and checks the same installer copy before
 uploading its GitHub Pages artifact. Cloudflare deployment is separate unless
 a scoped CI token/Workers build integration is configured.
+
+The guides share the landing page's look through
+`docs/stylesheets/extra.css`: dark only, no panels, the landing page's palette
+and the `≡` mark. Its font is the landing page's `mono.ttf` at the site root,
+so a plain `zensical serve` shows the system monospace instead. Because the
+landing page replaces `/`, the docs' own front page is `overview.md`
+(`/overview/`).
