@@ -18,11 +18,13 @@ import (
 )
 
 func runRebuild(e *env, args []string) error {
-	fs := newFlagSet(e, "rebuild", "rebuild [--db PATH]")
+	fs := newFlagSet(e, "rebuild", "rebuild [--db PATH] [--raw-events]")
 	db := fs.String("db", "", "Override the database path.")
+	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the rebuilt projection (default off).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
+	e.rawEvents = *rawEvents
 	dbPath, err := store.ResolvePath(*db)
 	if err != nil {
 		return err
@@ -61,6 +63,7 @@ func runRebuild(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	s.RawEvents = rawEventsEnabled(e)
 	l, err := obslog.Open(logPath)
 	if err != nil {
 		_ = s.Close()
@@ -98,12 +101,14 @@ func runRebuild(e *env, args []string) error {
 }
 
 func runImportLegacy(e *env, args []string) error {
-	fs := newFlagSet(e, "import-legacy", "import-legacy [PYTHON_ARCHIVE] [--db PATH]\n\nPYTHON_ARCHIVE defaults to the Python app's archive: $CHATSTRATA_DB, else chatstrata.duckdb in the data directory.")
+	fs := newFlagSet(e, "import-legacy", "import-legacy [PYTHON_ARCHIVE] [--db PATH] [--raw-events]\n\nPYTHON_ARCHIVE defaults to the Python app's archive: $CHATSTRATA_DB, else chatstrata.duckdb in the data directory.")
 	db := fs.String("db", "", "Override the database path.")
+	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the projection (default off; the observation log keeps them).")
 	positional, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
+	e.rawEvents = *rawEvents
 	if len(positional) > 1 {
 		return usageError{"expected at most one path, the Python-era chatstrata.duckdb"}
 	}

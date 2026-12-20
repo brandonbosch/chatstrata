@@ -86,9 +86,13 @@ and project context. Use this for "every bash command I ran via Claude Code" que
 File attachments referenced from messages.
 
 ### `raw_events`
-Source records retained in the projection for SQL access and legacy import.
-The adjacent observation log preserves collected bytes and is the source of
-truth for rebuilds. Back up the log; normalized tables alone are insufficient.
+Optional projection of source records for SQL access and legacy import. The
+adjacent observation log preserves collected bytes and is the source of truth
+for rebuilds. Command-line writers leave the table empty by default; pass
+`--raw-events` (or set `CHATSTRATA_RAW_EVENTS=1`) to populate it for new
+conversations, and `chatstrata rebuild` drops existing rows unless asked to
+keep them. See [ADR 0011](https://github.com/brandonbosch/chatstrata/blob/main/docs/adr/0011-raw-events-opt-in-and-deferred-fts.md).
+Back up the log; normalized tables alone are insufficient.
 
 ### `labels`
 Classifier answers written by `chatstrata label` (schema v4, freshness in v7).

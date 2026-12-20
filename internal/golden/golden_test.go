@@ -104,7 +104,7 @@ func runCase(t *testing.T, c goldenCase) any {
 	db := filepath.Join(t.TempDir(), "archive.duckdb")
 	for tick, s := range c.Steps {
 		applyTruncation(t, work, originals, s, tick)
-		args := []string{"ingest", c.Source, "--path", filepath.Join(work, c.Path), "--db", db}
+		args := []string{"ingest", c.Source, "--path", filepath.Join(work, c.Path), "--db", db, "--raw-events"}
 		if s.Incremental {
 			args = append(args, "--incremental")
 		}

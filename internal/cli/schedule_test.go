@@ -93,6 +93,18 @@ func TestSchedulePassesDaemonDebugFlags(t *testing.T) {
 	}
 }
 
+func TestSchedulePassesRawEvents(t *testing.T) {
+	s, _ := fakeScheduler(t, "linux")
+	runSched(t, s, scheduleInstall, "--binary", "/b/chatstrata", "--raw-events")
+	unit, err := os.ReadFile(s.unitPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), `"--raw-events"`) {
+		t.Errorf("unit lacks --raw-events:\n%s", unit)
+	}
+}
+
 func TestScheduleReplacesHandMadeUnit(t *testing.T) {
 	s, _ := fakeScheduler(t, "linux")
 	if err := writeFile(s.unitPath(), "[Service]\nExecStart=/usr/local/bin/chatstrata daemon\n"); err != nil {

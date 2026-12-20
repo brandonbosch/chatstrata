@@ -43,6 +43,14 @@ There is no `init` step: ingestion creates the archive and log as needed.
 `CHATSTRATA_PACKS_DIR` point at a redaction policy and a custom packs
 directory. The Python-only `embed` command isn't available in v2.
 
+`ingest`, `daemon`, `schedule install`, `rebuild`, and `import-legacy` leave the
+`raw_events` projection table empty by default because the observation log
+already preserves every source record. Pass `--raw-events` (or set
+`CHATSTRATA_RAW_EVENTS=1`) when SQL needs that table for new conversations.
+`chatstrata rebuild` recreates the projection from the log and drops existing
+raw-event rows unless `--raw-events` is passed; the table and its columns stay
+compatible either way.
+
 ## Debugging daemon memory
 
 `chatstrata daemon` opens the archive once per run, collects, projects, then
@@ -56,11 +64,19 @@ holds the memory:
 | `--profile-dir DIR` | Write a Go heap profile at each phase boundary (`heap-<phase>-*.pprof`). |
 | `--pprof 127.0.0.1:6060` | Serve `/debug/pprof/` for a live capture during a cycle. |
 | `--memory-limit SIZE` | Cap the daemon's DuckDB memory, e.g. `512MB`; without it DuckDB uses about 80% of RAM. |
+| `--raw-events` | Keep the projection's `raw_events` table populated (`schedule install --raw-events`). |
 
 `CHATSTRATA_DEBUG=1` enables the same logging for a scheduled daemon.
 `schedule install --debug --profile-dir DIR --memory-limit 512MB` bakes all
 three flags into the service. Each run writes one profile per phase, so remove
 `--profile-dir` when you are done.
+
+The daemon does not rebuild the full-text index inside its capped process. When
+the index needs a rebuild the debug `project` line shows `fts_deferred=true`;
+pending blocks are still matched by `search`'s substring fallback. Run
+`chatstrata reindex` in a separate process to refresh full-text ranking. A
+fatal DuckDB error makes the daemon exit so launchd or systemd restarts it with
+a clean engine.
 
 Inspect a profile with:
 

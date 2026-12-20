@@ -28,6 +28,8 @@ type Stats struct {
 	Labels int
 	// Reindexed is set when the full-text search index was rebuilt.
 	Reindexed bool
+	// FTSDeferred is set when a rebuild was due but deferred by the projector.
+	FTSDeferred bool
 }
 
 // HasPendingSegments reports whether any segment in the log hasn't been
@@ -167,17 +169,18 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 	// Skipped when the FTS extension isn't installed, as search then
 	// substring-matches everything.
 	if (stats.Stored+stats.Removed+stats.Redacted > 0) && p.Store.LoadFTS(ctx) {
-		if stats.Redacted > 0 {
-			if err := p.Store.RebuildFTS(ctx); err != nil {
-				return stats, fmt.Errorf("update search index: %w", err)
-			}
-			stats.Reindexed = true
-		} else {
+		rebuild := stats.Redacted > 0
+		if !rebuild {
 			exists, indexed, pending, err := p.Store.FTSStatus(ctx)
 			if err != nil {
 				return stats, fmt.Errorf("check search index: %w", err)
 			}
-			if store.FTSNeedsRebuild(exists, indexed, pending) {
+			rebuild = store.FTSNeedsRebuild(exists, indexed, pending)
+		}
+		if rebuild {
+			if p.DeferFTSRebuild {
+				stats.FTSDeferred = true
+			} else {
 				if err := p.Store.RebuildFTS(ctx); err != nil {
 					return stats, fmt.Errorf("update search index: %w", err)
 				}

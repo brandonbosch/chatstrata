@@ -2,8 +2,7 @@
   "ceiling": 400,
   "files": {
     "internal/cli/read.go": 559,
-    "internal/cli/schedule.go": 425,
     "internal/obslog/obslog.go": 515,
-    "internal/store/ingest.go": 424
+    "internal/store/ingest.go": 414
   }
 }

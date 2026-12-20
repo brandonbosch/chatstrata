@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"os"
 	"path/filepath"
@@ -63,6 +64,21 @@ func TestDaemonMemoryLimitFlag(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "/ 488.2 MiB") {
 		t.Fatalf("DuckDB limit not applied:\n%s", out.String())
+	}
+}
+
+func TestFatalDatabaseError(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want bool
+	}{
+		{errors.New("select targets: FATAL Error: Failed: database has been invalidated because of a previous fatal error"), true},
+		{errors.New("update search index: Out of Memory Error"), false},
+		{errors.New("context canceled"), false},
+	} {
+		if got := fatalDatabaseError(c.err); got != c.want {
+			t.Errorf("fatalDatabaseError(%q) = %v, want %v", c.err, got, c.want)
+		}
 	}
 }
 

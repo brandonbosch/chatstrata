@@ -29,6 +29,10 @@ type Store struct {
 	conn      *sql.Conn
 	Path      string
 	ftsLoaded bool
+	// RawEvents controls whether Ingest writes the projection's raw_events
+	// table. The observation log preserves the source bytes; command-line
+	// writers leave this off unless asked (ADR 0011).
+	RawEvents bool
 }
 
 // DefaultPath returns the Go implementation's archive location. During the
@@ -169,7 +173,7 @@ func open(ctx context.Context, path, dsn string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
-	return &Store{DB: db, conn: conn, Path: path}, nil
+	return &Store{DB: db, conn: conn, Path: path, RawEvents: true}, nil
 }
 
 func (s *Store) Close() error {

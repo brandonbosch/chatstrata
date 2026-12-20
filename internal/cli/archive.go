@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -70,6 +71,7 @@ func openArchiveAtNoCatchUp(e *env, dbPath, logPath string) (*archive, error) {
 		}
 		return nil, err
 	}
+	s.RawEvents = rawEventsEnabled(e)
 	l, err := obslog.Open(logPath)
 	if err != nil {
 		_ = s.Close()
@@ -84,6 +86,20 @@ func openArchiveAtNoCatchUp(e *env, dbPath, logPath string) (*archive, error) {
 }
 
 func (a *archive) Close() error { return a.store.Close() }
+
+// rawEventsEnabled reports whether this writer populates the projection's
+// raw_events table (ADR 0011). It is off unless requested: the observation
+// log already preserves the source bytes.
+func rawEventsEnabled(e *env) bool {
+	if e.rawEvents {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("CHATSTRATA_RAW_EVENTS"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
 
 // lockConflict reports whether opening an archive failed because another
 // process holds DuckDB's lock on it.

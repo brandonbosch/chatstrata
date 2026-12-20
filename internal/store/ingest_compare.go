@@ -12,6 +12,17 @@ import (
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 )
 
+// dropRawEvents removes the projection copies of a conversation's raw events.
+// The observation log still holds the source bytes (ADR 0011).
+func (s *Store) dropRawEvents(ctx context.Context, source, nativeID string) error {
+	if _, err := s.conn.ExecContext(ctx, `
+		DELETE FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ?`,
+		source, nativeID); err != nil {
+		return fmt.Errorf("remove raw events of %s: %w", nativeID, err)
+	}
+	return nil
+}
+
 func md5Hex(b []byte) string {
 	sum := md5.Sum(b)
 	return hex.EncodeToString(sum[:])

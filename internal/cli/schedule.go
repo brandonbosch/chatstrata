@@ -106,13 +106,14 @@ func parseInterval(v string) (time.Duration, error) {
 }
 
 func scheduleInstall(e *env, s *scheduler, args []string) error {
-	fs := newFlagSet(e, "schedule install", "schedule install [--interval 5m] [--binary PATH] [--db PATH] [--debug] [--profile-dir DIR] [--memory-limit SIZE]")
+	fs := newFlagSet(e, "schedule install", "schedule install [--interval 5m] [--binary PATH] [--db PATH] [--debug] [--profile-dir DIR] [--memory-limit SIZE] [--raw-events]")
 	intervalFlag := fs.String("interval", "5m", "Time between collect-and-sync runs (e.g. 5m, 1h).")
 	binary := fs.String("binary", "", "Path to the chatstrata binary (default: this binary).")
 	db := fs.String("db", "", "Database the daemon uses (default: the usual one).")
 	debug := fs.Bool("debug", false, "Run the daemon with per-phase memory logging (`daemon --debug`).")
 	profileDir := fs.String("profile-dir", "", "Write daemon heap profiles here at each phase boundary (`daemon --profile-dir`).")
 	memoryLimit := fs.String("memory-limit", "", "Cap the daemon's DuckDB memory (e.g. 512MB) (`daemon --memory-limit`).")
+	rawEvents := fs.Bool("raw-events", false, "Keep raw source events in the projection (`daemon --raw-events`).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
@@ -143,7 +144,7 @@ func scheduleInstall(e *env, s *scheduler, args []string) error {
 		}
 		argv = append(argv, "--db", path)
 	}
-	argv, err = appendDaemonFlags(argv, *debug, *profileDir, *memoryLimit)
+	argv, err = appendDaemonFlags(argv, *debug, *profileDir, *memoryLimit, *rawEvents)
 	if err != nil {
 		return err
 	}
@@ -333,78 +334,6 @@ func firstLine(out string, err error) string {
 		return strings.Split(s, "\n")[0]
 	}
 	return err.Error()
-}
-
-// systemdQuote quotes one ExecStart argument; systemd expands % and $.
-func systemdQuote(arg string) string {
-	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%", "$", "$$")
-	return `"` + r.Replace(arg) + `"`
-}
-
-func systemdService(argv []string) string {
-	quoted := make([]string, len(argv))
-	for i, a := range argv {
-		quoted[i] = systemdQuote(a)
-	}
-	return installedMark + `
-[Unit]
-Description=chatstrata daemon: collect and sync AI conversations
-After=network-online.target
-
-[Service]
-Type=simple
-ExecStart=` + strings.Join(quoted, " ") + `
-Restart=on-failure
-RestartSec=30
-Nice=10
-IOSchedulingClass=idle
-
-[Install]
-WantedBy=default.target
-`
-}
-
-func xmlComment(s string) string { return "<!-- " + s + " -->" }
-
-func xmlEscape(s string) string {
-	var b strings.Builder
-	_ = xml.EscapeText(&b, []byte(s))
-	return b.String()
-}
-
-func launchdPlist(argv []string, logDir string) string {
-	var args strings.Builder
-	for _, a := range argv {
-		args.WriteString("\t\t<string>" + xmlEscape(a) + "</string>\n")
-	}
-	return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-` + xmlComment(installedMark) + `
-<plist version="1.0">
-<dict>
-	<key>Label</key>
-	<string>` + launchdLabel + `</string>
-	<key>ProgramArguments</key>
-	<array>
-` + args.String() + `	</array>
-	<key>RunAtLoad</key>
-	<true/>
-	<key>KeepAlive</key>
-	<dict>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>ThrottleInterval</key>
-	<integer>30</integer>
-	<key>ProcessType</key>
-	<string>Background</string>
-	<key>StandardOutPath</key>
-	<string>` + xmlEscape(filepath.Join(logDir, "daemon.log")) + `</string>
-	<key>StandardErrorPath</key>
-	<string>` + xmlEscape(filepath.Join(logDir, "daemon.err")) + `</string>
-</dict>
-</plist>
-`
 }
 
 // installedArgv reads the command line back from an installed unit or plist.

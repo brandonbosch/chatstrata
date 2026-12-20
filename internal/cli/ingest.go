@@ -7,18 +7,20 @@ import (
 )
 
 func runIngest(e *env, args []string) error {
-	fs := newFlagSet(e, "ingest", "ingest SOURCE_NAME [--path PATH] [--db PATH] [--incremental] [--limit N] [--dry-run]\n       chatstrata ingest --auto [--db PATH]")
+	fs := newFlagSet(e, "ingest", "ingest SOURCE_NAME [--path PATH] [--db PATH] [--incremental] [--limit N] [--dry-run] [--raw-events]\n       chatstrata ingest --auto [--db PATH] [--raw-events]")
 	path := fs.String("path", "", "Override the default path for this source.")
 	db := fs.String("db", "", "Override the database path.")
 	limit := fs.Int("limit", 0, "Ingest at most N conversations.")
 	dryRun := fs.Bool("dry-run", false, "Discover only; do not write to the database.")
 	incremental := fs.Bool("incremental", false, "Skip conversations whose source file has not changed since last ingest.")
 	auto := fs.Bool("auto", false, "Collect what changed in every source installed on this machine.")
+	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the projection (default off; the observation log keeps them).")
 	fs.Bool("no-embed", false, "Accepted for compatibility with the Python app; v2 has no embeddings.")
 	positional, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
+	e.rawEvents = *rawEvents
 	if *auto {
 		if len(positional) > 0 || *path != "" || *limit > 0 || *dryRun {
 			return usageError{"--auto takes no SOURCE_NAME, --path, --limit or --dry-run"}

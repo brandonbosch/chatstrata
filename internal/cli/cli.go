@@ -35,9 +35,10 @@ var sources = map[string]model.Source{
 }
 
 type env struct {
-	ctx    context.Context
-	stdout io.Writer
-	stderr io.Writer
+	ctx       context.Context
+	stdout    io.Writer
+	stderr    io.Writer
+	rawEvents bool
 }
 
 // exitError carries a process exit status up to Run.

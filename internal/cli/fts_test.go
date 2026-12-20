@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -90,4 +91,57 @@ func TestSearchCoversContentNotYetIndexed(t *testing.T) {
 	if _, pending := coverage(); pending != 0 {
 		t.Errorf("pending after reindex = %d", pending)
 	}
+}
+
+func TestDaemonDefersFTSRebuild(t *testing.T) {
+	root, db := fixture(t)
+	run(t, "ingest", "claude_code", "--path", root, "--db", db)
+	if !ftsAvailable(t, db) {
+		t.Skip("DuckDB FTS extension not installed (run `chatstrata reindex --install-fts` once)")
+	}
+	e := &env{ctx: context.Background(), stdout: io.Discard, stderr: io.Discard}
+	a, err := openArchiveNoCatchUp(e, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.proj.DeferFTSRebuild = true
+	if _, err := a.store.Conn().ExecContext(e.ctx, `UPDATE meta SET value = '3000' WHERE key = 'fts_pending_blocks'`); err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "-Users-example-defer")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	line := `{"type":"user","uuid":"u1","sessionId":"s1","timestamp":"2026-05-01T10:00:00Z","message":{"role":"user","content":"DEFERPROBE deferred rebuild"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "s1.jsonl"), []byte(line), 0o644); err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	handles, err := sources["claude_code"].Discover(root)
+	if err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	if _, err := a.proj.Collect(e.ctx, sources["claude_code"], handles, false, io.Discard); err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	stats, err := a.proj.CatchUp(e.ctx, false, io.Discard)
+	if err != nil {
+		_ = a.Close()
+		t.Fatal(err)
+	}
+	if stats.Reindexed || !stats.FTSDeferred {
+		_ = a.Close()
+		t.Fatalf("CatchUp reindexed=%v deferred=%v, want deferred rebuild", stats.Reindexed, stats.FTSDeferred)
+	}
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(t, "search", "DEFERPROBE", "--db", db); !strings.Contains(out, "DEFERPROBE") {
+		t.Errorf("deferred block not found by substring fallback:\n%s", out)
+	}
+	run(t, "reindex", "--db", db)
 }

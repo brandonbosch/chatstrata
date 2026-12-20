@@ -105,33 +105,6 @@ func (s *Store) Ingest(ctx context.Context, source string, conv *model.Conversat
 	return action, nil
 }
 
-// deleteConversation removes a conversation and everything under it. Each
-// statement runs in its own transaction: DuckDB checks foreign keys against
-// committed data, so deleting children and parents in one transaction fails.
-// If this is interrupted, the conversation row (and its stored mtime) is the
-// last thing to go, so the next ingest re-parses it.
-func (s *Store) deleteConversation(ctx context.Context, source, nativeID, convID string) error {
-	const inConversation = `message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`
-	steps := []struct {
-		sql  string
-		args []any
-	}{
-		{`UPDATE conversations SET source_file_mtime = NULL, content_hash = NULL WHERE id = ?`, []any{convID}},
-		{`DELETE FROM message_embeddings WHERE ` + inConversation, []any{convID}},
-		{`DELETE FROM attachments WHERE ` + inConversation, []any{convID}},
-		{`DELETE FROM content_blocks WHERE ` + inConversation, []any{convID}},
-		{`DELETE FROM messages WHERE conversation_id = ?`, []any{convID}},
-		{`DELETE FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ?`, []any{source, nativeID}},
-		{`DELETE FROM conversations WHERE id = ?`, []any{convID}},
-	}
-	for _, step := range steps {
-		if _, err := s.conn.ExecContext(ctx, step.sql, step.args...); err != nil {
-			return fmt.Errorf("remove old version of %s: %w", nativeID, err)
-		}
-	}
-	return nil
-}
-
 // updateConversation brings a stored conversation up to date in place: it
 // keeps the leading messages and raw events that are stored exactly as rows
 // would store them, deletes the stored rows after them, and appends the rest.
@@ -145,9 +118,18 @@ func (s *Store) updateConversation(ctx context.Context, source string, conv *mod
 	if err != nil {
 		return fmt.Errorf("compare %s: %w", conv.SourceNativeID, err)
 	}
-	keepEvents, storedEvents, err := s.storedEventPrefix(ctx, source, conv, rows)
-	if err != nil {
-		return fmt.Errorf("compare %s: %w", conv.SourceNativeID, err)
+	keepEvents, storedEvents := 0, 0
+	if s.RawEvents {
+		keepEvents, storedEvents, err = s.storedEventPrefix(ctx, source, conv, rows)
+		if err != nil {
+			return fmt.Errorf("compare %s: %w", conv.SourceNativeID, err)
+		}
+	} else if err := s.dropRawEvents(ctx, source, conv.SourceNativeID); err != nil {
+		return err
+	}
+	fromEvent := keepEvents
+	if !s.RawEvents {
+		fromEvent = len(conv.RawEvents)
 	}
 
 	if keepMsgs < storedMsgs || keepEvents < storedEvents {
@@ -184,7 +166,7 @@ func (s *Store) updateConversation(ctx context.Context, source string, conv *mod
 		}
 	}()
 	err = s.conn.Raw(func(dc any) error {
-		return appendRows(dc.(driver.Conn), source, conv, rows, keepMsgs, keepEvents)
+		return appendRows(dc.(driver.Conn), source, conv, rows, keepMsgs, fromEvent)
 	})
 	if err != nil {
 		return fmt.Errorf("store %s: %w", conv.SourceNativeID, err)
@@ -233,8 +215,12 @@ func (s *Store) insertConversation(ctx context.Context, source string, conv *mod
 		return err
 	}
 
+	fromEvent := 0
+	if !s.RawEvents {
+		fromEvent = len(conv.RawEvents)
+	}
 	err = s.conn.Raw(func(dc any) error {
-		return appendRows(dc.(driver.Conn), source, conv, rows, 0, 0)
+		return appendRows(dc.(driver.Conn), source, conv, rows, 0, fromEvent)
 	})
 	if err != nil {
 		return err
@@ -348,6 +334,9 @@ func appendRows(dc driver.Conn, source string, conv *model.Conversation, rows *c
 	}
 	if err := blocks.Close(); err != nil {
 		return fmt.Errorf("flush content blocks: %w", err)
+	}
+	if fromEvent >= len(conv.RawEvents) {
+		return nil
 	}
 
 	events, err := duckdb.NewAppenderFromConn(dc, "", "raw_events")

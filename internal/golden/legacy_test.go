@@ -34,11 +34,11 @@ func TestLegacyImport(t *testing.T) {
 			legacy := filepath.Join(dir, "chatstrata.duckdb")
 			writeLegacyArchive(t, legacy, expected.Conversations)
 			db := filepath.Join(dir, "chatstrata-go.duckdb")
-			args := []string{"import-legacy", legacy, "--db", db}
+			args := []string{"import-legacy", legacy, "--db", db, "--raw-events"}
 			if name == "claude_code" {
 				// Without a path it reads the Python app's archive.
 				t.Setenv("CHATSTRATA_DB", legacy)
-				args = []string{"import-legacy", "--db", db}
+				args = []string{"import-legacy", "--db", db, "--raw-events"}
 			}
 			var stdout, stderr bytes.Buffer
 			if code := cli.Run(context.Background(), args, &stdout, &stderr); code != 0 || stderr.Len() > 0 {

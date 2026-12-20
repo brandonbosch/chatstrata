@@ -10,11 +10,13 @@ chatstrata analyze projects
 chatstrata analyze conversations --longest 10
 ```
 
-Release binaries bundle DuckDB's full-text extension. The index rebuilds in
-batches; `search` also substring-matches new blocks awaiting indexing.
-`chatstrata reindex` refreshes the index immediately. Source builds without
-the bundled extension use substring search until the user explicitly runs
-`reindex --install-fts`.
+Release binaries bundle DuckDB's full-text extension. The daemon defers full
+index rebuilds to keep its DuckDB memory cap; `search` substring-matches new
+blocks awaiting indexing in the meantime, so stale index gaps are still
+searched. Run `chatstrata reindex` in its own process to refresh full-text
+ranking.
+Source builds without the bundled extension use substring search until the
+user explicitly runs `reindex --install-fts`.
 
 CLI queries and MCP share read-only rules: one SELECT, WITH, DESCRIBE, SHOW,
 or a permitted metadata PRAGMA. External files/network, writes, extensions,

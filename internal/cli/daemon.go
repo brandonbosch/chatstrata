@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/devsync"
@@ -16,7 +17,7 @@ import (
 )
 
 func runDaemon(e *env, args []string) error {
-	fs := newFlagSet(e, "daemon", "daemon [--interval 5m] [--db PATH] [--once] [--debug] [--profile-dir DIR] [--pprof ADDR]")
+	fs := newFlagSet(e, "daemon", "daemon [--interval 5m] [--db PATH] [--once] [--debug] [--profile-dir DIR] [--pprof ADDR] [--raw-events]")
 	interval := fs.Duration("interval", 5*time.Minute, "Time between runs.")
 	db := fs.String("db", "", "Override the database path.")
 	once := fs.Bool("once", false, "Run one collect-and-sync cycle and exit.")
@@ -24,9 +25,11 @@ func runDaemon(e *env, args []string) error {
 	profileDir := fs.String("profile-dir", "", "Write a Go heap profile at each phase boundary, for memory debugging.")
 	pprofAddr := fs.String("pprof", "", "Serve Go profiles on this address, e.g. 127.0.0.1:6060. Keep it on localhost.")
 	memoryLimit := fs.String("memory-limit", "", "Cap DuckDB memory (e.g. 512MB); default is DuckDB's 80% of RAM.")
+	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the projection (default off; the observation log keeps them).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
+	e.rawEvents = *rawEvents
 	if *interval < 10*time.Second {
 		return usageError{"--interval must be at least 10s"}
 	}
@@ -53,6 +56,11 @@ func runDaemon(e *env, args []string) error {
 				return err
 			}
 			logger.Printf("run failed: %s", err)
+			if fatalDatabaseError(err) {
+				// DuckDB keeps the invalidated database for the life of the
+				// process; let the service manager start a clean one.
+				return err
+			}
 		}
 		if *once {
 			return nil
@@ -65,9 +73,16 @@ func runDaemon(e *env, args []string) error {
 	}
 }
 
+// fatalDatabaseError reports a DuckDB failure that reusing this process cannot
+// recover from.
+func fatalDatabaseError(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "database has been invalidated") || strings.Contains(msg, "fatal error")
+}
+
 // appendDaemonFlags adds the optional instrumentation flags to a daemon
 // command line, so schedule install can bake them into a unit or plist.
-func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string) ([]string, error) {
+func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string, rawEvents bool) ([]string, error) {
 	if debug {
 		argv = append(argv, "--debug")
 	}
@@ -80,6 +95,9 @@ func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string
 	}
 	if memoryLimit != "" {
 		argv = append(argv, "--memory-limit", memoryLimit)
+	}
+	if rawEvents {
+		argv = append(argv, "--raw-events")
 	}
 	return argv, nil
 }
@@ -98,6 +116,7 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 	if err != nil {
 		return err
 	}
+	a.proj.DeferFTSRebuild = true
 	closed := false
 	// The run total is logged after the archive closes, so it shows what the
 	// process keeps between cycles, not DuckDB's native memory.
@@ -145,8 +164,8 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 		}
 		phase("project", start, s)
 		if debug {
-			logger.Printf("debug: project: segments=%d stored=%d removed=%d redacted=%d labels=%d reindexed=%t failed=%d",
-				stats.Segments, stats.Stored, stats.Removed, stats.Redacted, stats.Labels, stats.Reindexed, stats.Failed)
+			logger.Printf("debug: project: segments=%d stored=%d removed=%d redacted=%d labels=%d reindexed=%t fts_deferred=%t failed=%d",
+				stats.Segments, stats.Stored, stats.Removed, stats.Redacted, stats.Labels, stats.Reindexed, stats.FTSDeferred, stats.Failed)
 		}
 		if stats.Stored > 0 {
 			logger.Printf("archive: %d conversations updated", stats.Stored)
@@ -190,11 +209,13 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 		if err != nil {
 			return err
 		}
+		s.RawEvents = rawEventsEnabled(e)
 		defer func() { _ = s.Close() }()
 		proj, err := newProjector(s, a.log)
 		if err != nil {
 			return err
 		}
+		proj.DeferFTSRebuild = true
 		stats, err = runProject(s, proj)
 		if err != nil {
 			return err
