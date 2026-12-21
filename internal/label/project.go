@@ -123,23 +123,48 @@ func loadExistingTargets(ctx context.Context, s *store.Store, kind string) (map[
 	return ids, rows.Err()
 }
 
+const labelBatchSize = 200
+
 func projectRun(ctx context.Context, s *store.Store, run Run, existing map[string]map[string]struct{}) (applied, skipped int, err error) {
+	for start := 0; start < len(run.Records); start += labelBatchSize {
+		end := start + labelBatchSize
+		if end > len(run.Records) {
+			end = len(run.Records)
+		}
+		batchApplied, batchSkipped, err := projectRunBatch(ctx, s, run, run.Records[start:end], existing)
+		if err != nil {
+			return 0, 0, err
+		}
+		applied += batchApplied
+		skipped += batchSkipped
+	}
 	tx, err := s.Conn().BeginTx(ctx, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("project label run %s: %w", run.Header.RunID, err)
 	}
 	defer func() { _ = tx.Rollback() }()
-
 	if err := upsertRunTx(ctx, tx, run.Header); err != nil {
 		return 0, 0, err
 	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, fmt.Errorf("commit label run %s: %w", run.Header.RunID, err)
+	}
+	return applied, skipped, nil
+}
+
+func projectRunBatch(ctx context.Context, s *store.Store, run Run, records []AnswerRecord, existing map[string]map[string]struct{}) (applied, skipped int, err error) {
+	tx, err := s.Conn().BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("project label run %s: %w", run.Header.RunID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx, upsertLabelSQL)
 	if err != nil {
 		return 0, 0, fmt.Errorf("prepare label upsert: %w", err)
 	}
 	defer func() { _ = stmt.Close() }()
 
-	for _, rec := range run.Records {
+	for _, rec := range records {
 		if _, ok := existing[rec.TargetKind][rec.TargetID]; !ok {
 			skipped++
 			continue
