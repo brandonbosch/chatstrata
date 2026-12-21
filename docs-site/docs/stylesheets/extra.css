@@ -81,8 +81,8 @@
   --md-shadow-z3: none;
 }
 
-/* The ground: one faint glow far off, and a band of word-sized dashes along the
-   right edge, fading in from nothing. Fixed, so the page drifts over them. */
+/* The ground: one faint glow far off, and the landing page's strata. strata.svg
+   is that page's hero (site/strata.mjs, strata(), seed 11) drawn still. */
 html {
   background:
     radial-gradient(ellipse 60% 45% at 95% -10%, rgba(var(--mint-rgb), 0.06), transparent 70%),
@@ -90,16 +90,28 @@ html {
     var(--void);
   background-attachment: fixed;
 }
+/* The landing page's strata at the top of every page, scrolling with it and
+   fading out well before the reader reaches the middle. */
 body::before {
   content: "";
-  position: fixed;
-  inset: 0;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: min(110vh, 1000px);
   z-index: -1;
   pointer-events: none;
-  background: url("strata.svg") 0 0 / 640px 176px repeat;
-  opacity: 0.16;
-  -webkit-mask-image: linear-gradient(100deg, transparent 62%, #000 96%);
-  mask-image: linear-gradient(100deg, transparent 62%, #000 96%);
+  background: url("strata.svg") top center / max(100%, 1200px) auto no-repeat;
+  opacity: 0.42;
+  /* down the page: full, then fading out; across it: quieter behind the text */
+  -webkit-mask-image:
+    linear-gradient(#000 0%, rgba(0, 0, 0, 0.45) 35%, transparent 80%),
+    linear-gradient(90deg, #000 8%, rgba(0, 0, 0, 0.35) 30%, rgba(0, 0, 0, 0.35) 68%, #000 90%);
+  -webkit-mask-composite: source-in;
+  mask-image:
+    linear-gradient(#000 0%, rgba(0, 0, 0, 0.45) 35%, transparent 80%),
+    linear-gradient(90deg, #000 8%, rgba(0, 0, 0, 0.35) 30%, rgba(0, 0, 0, 0.35) 68%, #000 90%);
+  mask-composite: intersect;
 }
 body,
 .md-container,
@@ -469,10 +481,10 @@ body,
   color: var(--bright);
 }
 
-/* Without the right-hand sidebar the text reaches the edge, so the dashes go. */
+/* On a narrow screen the text covers the whole width, so the strata step back. */
 @media screen and (max-width: 76.234375em) {
   body::before {
-    display: none;
+    opacity: 0.22;
   }
 }
 
