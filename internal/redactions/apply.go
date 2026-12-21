@@ -81,6 +81,10 @@ func ApplyTargets(ctx context.Context, s *store.Store, dir string, only map[Targ
 		}
 		return keys[i].ID < keys[j].ID
 	})
+	var hasRawEvents bool
+	if err := s.Conn().QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM raw_events)`).Scan(&hasRawEvents); err != nil {
+		return stats, fmt.Errorf("check raw events: %w", err)
+	}
 
 	var updates []pendingUpdate
 	for _, key := range keys {
@@ -88,6 +92,10 @@ func ApplyTargets(ctx context.Context, s *store.Store, dir string, only map[Targ
 			return stats, err
 		}
 		records := groups[key]
+		if key.Kind == TargetRawEventPayload && !hasRawEvents {
+			stats.Skipped += len(records)
+			continue
+		}
 		text, ok, err := readTarget(ctx, s, key)
 		if err != nil {
 			return stats, err
@@ -161,37 +169,46 @@ func indexRuns(ctx context.Context, s *store.Store, runs []Run) error {
 	return nil
 }
 
+const indexBatchSize = 500
+
 func indexRun(ctx context.Context, s *store.Store, run Run) error {
-	tx, err := s.Conn().BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
-	}
-	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.ExecContext(ctx, `
+	if _, err := s.Conn().ExecContext(ctx, `
 		INSERT OR IGNORE INTO redaction_runs (run_id, created_at, redaction_version, records)
 		VALUES (?, ?, ?, ?)`,
 		run.Header.RunID, run.Header.CreatedAt.UTC(), run.Header.RedactionVersion, len(run.Records)); err != nil {
 		return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
 	}
-	stmt, err := tx.PrepareContext(ctx, `
-		INSERT OR IGNORE INTO redactions (run_id, target_kind, target_id, input_sha256, spans, created_at)
-		VALUES (?, ?, ?, ?, ?::JSON, ?)`)
-	if err != nil {
-		return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
-	}
-	defer func() { _ = stmt.Close() }()
-	for _, record := range run.Records {
-		spans, err := json.Marshal(record.Spans)
+	for start := 0; start < len(run.Records); start += indexBatchSize {
+		end := start + indexBatchSize
+		if end > len(run.Records) {
+			end = len(run.Records)
+		}
+		tx, err := s.Conn().BeginTx(ctx, nil)
 		if err != nil {
-			return fmt.Errorf("encode redaction spans: %w", err)
+			return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
 		}
-		if _, err := stmt.ExecContext(ctx,
-			run.Header.RunID, string(record.TargetKind), record.TargetID, record.InputSHA256, string(spans), run.Header.CreatedAt.UTC()); err != nil {
-			return fmt.Errorf("record redaction %s %s: %w", record.TargetKind, record.TargetID, err)
+		var query strings.Builder
+		query.WriteString(`INSERT OR IGNORE INTO redactions (run_id, target_kind, target_id, input_sha256, spans, created_at) VALUES `)
+		args := make([]any, 0, (end-start)*6)
+		for i, record := range run.Records[start:end] {
+			if i > 0 {
+				query.WriteByte(',')
+			}
+			query.WriteString(`(?, ?, ?, ?, ?::JSON, ?)`)
+			spans, err := json.Marshal(record.Spans)
+			if err != nil {
+				_ = tx.Rollback()
+				return fmt.Errorf("encode redaction spans: %w", err)
+			}
+			args = append(args, run.Header.RunID, string(record.TargetKind), record.TargetID, record.InputSHA256, string(spans), run.Header.CreatedAt.UTC())
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
+		if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+			_ = tx.Rollback()
+			return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("record redaction run %s: %w", run.Header.RunID, err)
+		}
 	}
 	return nil
 }
