@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/redact"
 	"github.com/brandonbosch/chatstrata/v2/internal/store"
@@ -81,6 +82,7 @@ func ApplyTargets(ctx context.Context, s *store.Store, dir string, only map[Targ
 		return keys[i].ID < keys[j].ID
 	})
 
+	var updates []pendingUpdate
 	for _, key := range keys {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -95,6 +97,7 @@ func ApplyTargets(ctx context.Context, s *store.Store, dir string, only map[Targ
 			continue
 		}
 		applied := make([]bool, len(records))
+		changed := false
 		for range 100 {
 			hash := sha256Hex(text)
 			var spans []redact.Span
@@ -118,18 +121,22 @@ func ApplyTargets(ctx context.Context, s *store.Store, dir string, only map[Targ
 			if next == text {
 				break
 			}
-			if err := writeTarget(ctx, s, key, next); err != nil {
-				return stats, err
-			}
 			stats.Applied++
 			stats.Findings += len(spans)
 			text = next
+			changed = true
+		}
+		if changed {
+			updates = append(updates, pendingUpdate{key: key, text: text})
 		}
 		for _, ok := range applied {
 			if !ok {
 				stats.Skipped++
 			}
 		}
+	}
+	if err := writeUpdates(ctx, s, updates); err != nil {
+		return stats, err
 	}
 	return stats, nil
 }
@@ -213,28 +220,88 @@ func readTarget(ctx context.Context, s *store.Store, key TargetRef) (string, boo
 	return text.String, text.Valid, nil
 }
 
-func writeTarget(ctx context.Context, s *store.Store, key TargetRef, text string) error {
-	var query string
-	switch key.Kind {
-	case TargetBlockText:
-		query = `UPDATE content_blocks SET text = ? WHERE id = ?`
-	case TargetBlockPayload:
-		if !json.Valid([]byte(text)) {
-			return fmt.Errorf("redaction produced invalid JSON for content block %s", key.ID)
-		}
-		query = `UPDATE content_blocks SET payload = ?::JSON WHERE id = ?`
-	case TargetRawEventPayload:
-		if !json.Valid([]byte(text)) {
-			return fmt.Errorf("redaction produced invalid JSON for raw event %s", key.ID)
-		}
-		query = `UPDATE raw_events SET payload = ?::JSON WHERE id = ?`
-	case TargetConversationTitle:
-		query = `UPDATE conversations SET title = ? WHERE id = ?`
-	default:
-		return fmt.Errorf("unknown redaction target %s", key.Kind)
+type pendingUpdate struct {
+	key  TargetRef
+	text string
+}
+
+const updateBatchSize = 500
+
+// writeUpdates applies redacted values in batches. Rewriting one row per
+// autocommit transaction made a rebuild with a large overlay allocate a new
+// table version per row and exhaust DuckDB memory; staged updates keep both
+// the statement count and the live update set small.
+func writeUpdates(ctx context.Context, s *store.Store, updates []pendingUpdate) error {
+	if len(updates) == 0 {
+		return nil
 	}
-	if _, err := s.Conn().ExecContext(ctx, query, text, key.ID); err != nil {
-		return fmt.Errorf("write %s %s: %w", key.Kind, key.ID, err)
+	for _, u := range updates {
+		switch u.key.Kind {
+		case TargetBlockText, TargetBlockPayload, TargetRawEventPayload, TargetConversationTitle:
+		default:
+			return fmt.Errorf("unknown redaction target %s", u.key.Kind)
+		}
+		if (u.key.Kind == TargetBlockPayload || u.key.Kind == TargetRawEventPayload) && !json.Valid([]byte(u.text)) {
+			return fmt.Errorf("redaction produced invalid JSON for %s %s", u.key.Kind, u.key.ID)
+		}
+	}
+	if _, err := s.Conn().ExecContext(ctx, `CREATE TEMP TABLE _chatstrata_redaction_updates (kind VARCHAR, id VARCHAR, value VARCHAR)`); err != nil {
+		return fmt.Errorf("create redaction staging table: %w", err)
+	}
+	defer func() {
+		_, _ = s.Conn().ExecContext(context.Background(), `DROP TABLE IF EXISTS _chatstrata_redaction_updates`)
+	}()
+	for start := 0; start < len(updates); start += updateBatchSize {
+		end := start + updateBatchSize
+		if end > len(updates) {
+			end = len(updates)
+		}
+		if err := writeUpdateBatch(ctx, s, updates[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeUpdateBatch(ctx context.Context, s *store.Store, updates []pendingUpdate) error {
+	tx, err := s.Conn().BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin redaction update: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM _chatstrata_redaction_updates`); err != nil {
+		return fmt.Errorf("clear redaction staging table: %w", err)
+	}
+	var query strings.Builder
+	query.WriteString(`INSERT INTO _chatstrata_redaction_updates (kind, id, value) VALUES `)
+	args := make([]any, 0, len(updates)*3)
+	for i, u := range updates {
+		if i > 0 {
+			query.WriteByte(',')
+		}
+		query.WriteString(`(?, ?, ?)`)
+		args = append(args, string(u.key.Kind), u.key.ID, u.text)
+	}
+	if _, err := tx.ExecContext(ctx, query.String(), args...); err != nil {
+		return fmt.Errorf("stage redaction updates: %w", err)
+	}
+	statements := []string{
+		`UPDATE content_blocks SET text = u.value FROM _chatstrata_redaction_updates u
+		 WHERE u.kind = '` + string(TargetBlockText) + `' AND content_blocks.id = u.id`,
+		`UPDATE content_blocks SET payload = u.value::JSON FROM _chatstrata_redaction_updates u
+		 WHERE u.kind = '` + string(TargetBlockPayload) + `' AND content_blocks.id = u.id`,
+		`UPDATE raw_events SET payload = u.value::JSON FROM _chatstrata_redaction_updates u
+		 WHERE u.kind = '` + string(TargetRawEventPayload) + `' AND raw_events.id = u.id`,
+		`UPDATE conversations SET title = u.value FROM _chatstrata_redaction_updates u
+		 WHERE u.kind = '` + string(TargetConversationTitle) + `' AND conversations.id = u.id`,
+	}
+	for _, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			return fmt.Errorf("write redaction updates: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit redaction updates: %w", err)
 	}
 	return nil
 }

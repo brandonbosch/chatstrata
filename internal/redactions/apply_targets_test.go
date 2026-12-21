@@ -2,6 +2,7 @@ package redactions
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -116,5 +117,67 @@ func TestApplyTargetsSelection(t *testing.T) {
 	}
 	if strings.Contains(payload, "dave@example.com") || !strings.Contains(payload, "[REDACTED:EMAIL]") {
 		t.Fatalf("raw2 = %q", payload)
+	}
+}
+
+func TestApplyBatchesManyUpdates(t *testing.T) {
+	ctx := context.Background()
+	s := openTestStore(t)
+	const n = updateBatchSize + 2
+	stmts := []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO sources (id, name) VALUES ('test', 'Test')`, nil},
+		{`INSERT INTO conversations (id, source_id, source_native_id, project, message_count)
+		  VALUES ('conv1', 'test', 'c1', 'proj', 1)`, nil},
+		{`INSERT INTO messages (id, conversation_id, role, sequence_index)
+		  VALUES ('msg1', 'conv1', 'user', 0)`, nil},
+	}
+	for _, stmt := range stmts {
+		if _, err := s.Conn().ExecContext(ctx, stmt.q, stmt.args...); err != nil {
+			t.Fatalf("%s: %v", stmt.q, err)
+		}
+	}
+	var b strings.Builder
+	args := make([]any, 0, n*2)
+	b.WriteString(`INSERT INTO content_blocks (id, message_id, block_index, type, text) VALUES `)
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(`(?, 'msg1', ?, 'text', 'mail alice@example.com')`)
+		args = append(args, fmt.Sprintf("block-%04d", i), i)
+	}
+	if _, err := s.Conn().ExecContext(ctx, b.String(), args...); err != nil {
+		t.Fatal(err)
+	}
+	policy := redact.DefaultPolicy()
+	policy.DisableLocalUsername = true
+	engine, err := redact.NewEngine(policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _, err := Scan(ctx, s, engine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := Dir(s.Path)
+	if _, err := WriteRun(dir, Header{CreatedAt: time.Time{}, RedactionVersion: engine.Version()}, records); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := Apply(ctx, s, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied.Applied != n {
+		t.Fatalf("applied = %d, want %d", applied.Applied, n)
+	}
+	var left int
+	if err := s.Conn().QueryRowContext(ctx, `SELECT count(*) FROM content_blocks WHERE text LIKE '%alice@example.com%'`).Scan(&left); err != nil {
+		t.Fatal(err)
+	}
+	if left != 0 {
+		t.Fatalf("%d blocks left unredacted", left)
 	}
 }
