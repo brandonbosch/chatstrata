@@ -154,12 +154,22 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			return stats, fmt.Errorf("apply archive redactions: %w", err)
 		}
 		stats.Redacted = applied.Applied
+		if ownState && stats.Redacted > 0 {
+			if err := p.Store.Checkpoint(ctx); err != nil {
+				return stats, fmt.Errorf("checkpoint after redactions: %w", err)
+			}
+		}
 
 		replayed, err := label.Replay(ctx, p.Store, p.labelsDir(), ownState)
 		if err != nil {
 			return stats, fmt.Errorf("replay classifier labels: %w", err)
 		}
 		stats.Labels = replayed.Applied
+		if ownState && stats.Labels > 0 {
+			if err := p.Store.Checkpoint(ctx); err != nil {
+				return stats, fmt.Errorf("checkpoint after labels: %w", err)
+			}
+		}
 	}
 
 	// Keep the search index in step. DuckDB rebuilds it whole, so it's
