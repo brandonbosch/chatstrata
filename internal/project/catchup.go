@@ -97,6 +97,14 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 				rows = append(rows, store.IndexedObservation{Observation: *o, Location: loc})
 				return nil
 			})
+			if errors.Is(err, obslog.ErrCorrupt) && !ownState {
+				// Leave the segment unindexed and carry on, so it is retried
+				// next time and reported until then. A rebuild must not
+				// replace a good archive with one missing content, so it stops.
+				stats.Failed++
+				_, _ = fmt.Fprintf(errs, "  ! skipped damaged segment: %s\n", err)
+				continue
+			}
 			if err != nil {
 				return stats, err
 			}

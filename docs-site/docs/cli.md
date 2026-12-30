@@ -86,7 +86,7 @@ go tool pprof -top -sample_index=inuse_space heap-project-*.pprof
 
 `ps` RSS counts the Go heap, DuckDB's native allocations and retained pages.
 The debug line separates them: `go heap` is Go, `maxrss` is the process peak,
-and `duckdb` is the engine's own account by tag. DuckDB defaults to about 80%
-of physical memory; `--memory-limit 512MB` (or
+and `duckdb` is the engine's own account by tag. Without a limit the
+daemon's DuckDB may use about 80% of physical memory; `--memory-limit 512MB` (or
 `CHATSTRATA_DUCKDB_MEMORY_LIMIT=512MB`) caps it, and large operators then spill
 to disk instead of growing RSS.

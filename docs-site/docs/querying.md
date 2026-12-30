@@ -24,6 +24,12 @@ and configuration changes are disabled. Queries have a 30-second execution
 timeout, 500-row limit, and 512 KB response budget. Large rows can be omitted;
 use `LEFT(text, 500)` and narrower filters to request smaller results.
 
+Each reading process limits DuckDB to 1 GB of memory and two threads. Larger
+joins and sorts spill to a temporary directory next to the archive, up to
+10 GB. Peak process memory can be about twice the limit. If a query still runs
+out of memory, narrow it, or raise the limit with
+`CHATSTRATA_DUCKDB_MEMORY_LIMIT=4GB`. Add `ORDER BY` when row order matters.
+
 Agents should read [the schema](schema.md), join `messages` to `conversations`,
 and use `content_blocks` for text or tool payloads. `tool_calls` is a convenient
 view. For all newly collected text, `ILIKE` sees blocks that are not in the

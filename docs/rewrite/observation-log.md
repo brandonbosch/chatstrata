@@ -47,7 +47,7 @@ apply the policy to later source bytes before logging them.
 
 | kind | meaning |
 |---|---|
-| `append` | bytes added at `offset` of an append-only file |
+| `append` | bytes added at `offset` of a file whose earlier bytes are unchanged |
 | `snapshot` | the whole file |
 | `tombstone` | the conversation was deleted from the archive |
 
@@ -58,11 +58,22 @@ last logged for that conversation (`collector_state`):
 
 - unchanged: nothing is logged
 - grew, and the logged bytes are still its prefix: `append` of the new bytes
-- anything else (rewritten, shrunk, or a source that isn't append-only):
-  `snapshot`
+- anything else (rewritten or shrunk): `snapshot`
 
-For append-only sources a trailing line still being written is held back
-until it is complete.
+This applies to every source that keeps one file per conversation, including
+`omp`, which usually only grows. An append to a source that isn't append-only
+also carries `base_sha256`, the hash of the content before it, and is format
+version 2 (ADR 0013). A trailing line still being written is held back until
+it is complete.
+
+Content over 16 MiB is split after a newline into a first record and appends.
+One record holds at most 48 MiB compressed; the writer and readers share that
+limit. A file that is an exact prefix of another file of the same conversation
+(a git worktree's stale copy) is skipped.
+
+When observations are redacted as they are collected, `collector_state` also
+keeps the hash of the source bytes and a resumable hash of the logged bytes,
+so only new lines are redacted. A policy change reads the whole file again.
 
 Most sources keep one file per conversation. Two kinds don't, and their
 adapters hand the collector each conversation's bytes directly:
@@ -94,9 +105,10 @@ The projection of a conversation depends only on the set of its observations,
 never on arrival order or wall clocks:
 
 1. Any tombstone hides the conversation. For sources logged as snapshots, a
-   device's latest snapshot replaces its earlier ones (an edited or rewound
-   session drops rows), so only different devices' snapshots are compared
-   as versions below. Sequence numbers are per-device logical clocks, not
+   device's latest snapshot replaces everything it logged before (an edited
+   or rewound session drops rows), and later appends extend it while their
+   `base_sha256` matches. Only different devices' files are compared as
+   versions below. Sequence numbers are per-device logical clocks, not
    wall clocks.
 2. Byte ranges from all devices are combined into versions of the file.
    Ranges that agree byte for byte merge, so overlapping appends, stale

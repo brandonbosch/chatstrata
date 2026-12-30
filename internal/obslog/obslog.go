@@ -17,7 +17,6 @@
 package obslog
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
@@ -37,8 +36,13 @@ import (
 	"time"
 )
 
-// FormatVersion is written into every observation.
-const FormatVersion = 1
+// FormatVersion is the newest observation format this version reads. Records
+// carry the oldest version that can represent them, so other devices only need
+// an upgrade for records they would misread.
+const (
+	FormatVersion = 2
+	formatBase    = 1
+)
 
 type Kind string
 
@@ -70,9 +74,13 @@ type Observation struct {
 	// ProjectHint is the adapter's fallback project for this file.
 	ProjectHint string `json:"project_hint,omitempty"`
 	// Legacy marks re-serialized Python-era content rather than original bytes.
-	Legacy   bool   `json:"legacy,omitempty"`
-	Redacted bool   `json:"redacted,omitempty"`
-	Content  []byte `json:"-"`
+	Legacy   bool `json:"legacy,omitempty"`
+	Redacted bool `json:"redacted,omitempty"`
+	// Base marks bytes added to a source that is otherwise logged as whole
+	// snapshots: the SHA-256 of the content before Offset, as this device
+	// logged it. Such records are format 2 (ADR 0013).
+	Base    string `json:"base_sha256,omitempty"`
+	Content []byte `json:"-"`
 }
 
 // Key identifies the conversation an observation belongs to.
@@ -104,6 +112,14 @@ type Log struct {
 
 // MaxSegmentBytes bounds the uncompressed content written to one segment.
 const MaxSegmentBytes = 16 << 20
+
+// MaxRecordBytes bounds one record's compressed content. The writer and every
+// reader share it, so nothing can be written that can't be read back. It
+// leaves room under the relay's 64 MiB upload limit.
+const MaxRecordBytes = 48 << 20
+
+// MaxSegmentFileBytes bounds a whole segment file received from elsewhere.
+const MaxSegmentFileBytes = MaxRecordBytes + MaxSegmentBytes
 
 // Open opens the log at root, creating it and a new device identity if needed.
 func Open(root string) (*Log, error) {
@@ -204,20 +220,6 @@ func (l *Log) Segments(device string) ([]Segment, error) {
 	}
 	sort.Slice(segs, func(i, j int) bool { return segs[i].FirstSeq < segs[j].FirstSeq })
 	return segs, nil
-}
-
-// lastSeq returns the highest sequence number a device has written, or 0.
-func (l *Log) lastSeq(device string) (uint64, error) {
-	segs, err := l.Segments(device)
-	if err != nil || len(segs) == 0 {
-		return 0, err
-	}
-	var last uint64
-	err = l.ReadSegment(segs[len(segs)-1].Path, false, func(o *Observation, _ Location) error {
-		last = o.Seq
-		return nil
-	})
-	return last, err
 }
 
 // Append assigns sequence numbers to observations and writes them as new
@@ -400,7 +402,10 @@ func encodeSegment(rel string, obs []*Observation, space string) ([]byte, []Loca
 	buf.WriteString(segmentMagic)
 	locations := make([]Location, len(obs))
 	for i, o := range obs {
-		o.FormatVersion = FormatVersion
+		o.FormatVersion = formatBase
+		if o.Base != "" {
+			o.FormatVersion = FormatVersion
+		}
 		o.Space = space
 		o.Length = int64(len(o.Content))
 		if o.Kind != Tombstone {
@@ -418,9 +423,12 @@ func encodeSegment(rel string, obs []*Observation, space string) ([]byte, []Loca
 		if err != nil {
 			return nil, nil, fmt.Errorf("compress observation: %w", err)
 		}
+		if len(compressed) > MaxRecordBytes {
+			return nil, nil, fmt.Errorf("%s %s: %w", o.Source, o.Locator, ErrTooLarge)
+		}
 		locations[i] = Location{Segment: rel, Position: int64(buf.Len())}
 
-		var prefix [12]byte
+		var prefix [recordPrefixBytes]byte
 		binary.BigEndian.PutUint32(prefix[0:4], uint32(len(header)))
 		binary.BigEndian.PutUint32(prefix[4:8], uint32(len(compressed)))
 		crc := crc32.Update(0, crcTable, header)
@@ -431,94 +439,6 @@ func encodeSegment(rel string, obs []*Observation, space string) ([]byte, []Loca
 		buf.Write(compressed)
 	}
 	return buf.Bytes(), locations, nil
-}
-
-// ErrCorrupt reports a segment record that fails its checksum or is cut short.
-var ErrCorrupt = errors.New("corrupt segment")
-
-// ReadSegment calls fn for every observation in a segment, in order. Content
-// is decompressed only when withContent is set.
-func (l *Log) ReadSegment(rel string, withContent bool, fn func(*Observation, Location) error) error {
-	f, err := os.Open(filepath.Join(l.Root, rel))
-	if err != nil {
-		return fmt.Errorf("open segment: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	r := bufio.NewReaderSize(f, 1<<20)
-	magic := make([]byte, len(segmentMagic))
-	if _, err := io.ReadFull(r, magic); err != nil || string(magic) != segmentMagic {
-		return fmt.Errorf("%s: %w: bad header", rel, ErrCorrupt)
-	}
-	pos := int64(len(segmentMagic))
-	for {
-		o, size, err := readRecord(r, withContent)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("%s at %d: %w", rel, pos, err)
-		}
-		if err := fn(o, Location{Segment: rel, Position: pos}); err != nil {
-			return err
-		}
-		pos += size
-	}
-}
-
-// ReadAt returns the observation, with content, at a location.
-func (l *Log) ReadAt(loc Location) (*Observation, error) {
-	f, err := os.Open(filepath.Join(l.Root, loc.Segment))
-	if err != nil {
-		return nil, fmt.Errorf("open segment: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	if _, err := f.Seek(loc.Position, io.SeekStart); err != nil {
-		return nil, err
-	}
-	o, _, err := readRecord(bufio.NewReader(f), true)
-	if err != nil {
-		return nil, fmt.Errorf("%s at %d: %w", loc.Segment, loc.Position, err)
-	}
-	return o, nil
-}
-
-func readRecord(r io.Reader, withContent bool) (*Observation, int64, error) {
-	var prefix [12]byte
-	if _, err := io.ReadFull(r, prefix[:]); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil, 0, io.EOF
-		}
-		return nil, 0, ErrCorrupt
-	}
-	headerLen := binary.BigEndian.Uint32(prefix[0:4])
-	contentLen := binary.BigEndian.Uint32(prefix[4:8])
-	// Segments can arrive from other devices; don't trust lengths blindly.
-	if headerLen > 1<<20 || contentLen > 2*MaxSegmentBytes {
-		return nil, 0, ErrCorrupt
-	}
-	body := make([]byte, int(headerLen)+int(contentLen))
-	if _, err := io.ReadFull(r, body); err != nil {
-		return nil, 0, ErrCorrupt
-	}
-	if crc32.Checksum(body, crcTable) != binary.BigEndian.Uint32(prefix[8:12]) {
-		return nil, 0, ErrCorrupt
-	}
-	var o Observation
-	if err := json.Unmarshal(body[:headerLen], &o); err != nil {
-		return nil, 0, fmt.Errorf("%w: %w", ErrCorrupt, err)
-	}
-	if o.FormatVersion > FormatVersion {
-		return nil, 0, fmt.Errorf("observation format %d is newer than this version of chatstrata supports (%d)",
-			o.FormatVersion, FormatVersion)
-	}
-	if withContent {
-		content, err := zstdDecoder().DecodeAll(body[headerLen:], nil)
-		if err != nil {
-			return nil, 0, fmt.Errorf("%w: %w", ErrCorrupt, err)
-		}
-		o.Content = content
-	}
-	return &o, int64(len(prefix)) + int64(len(body)), nil
 }
 
 // writeFileAtomic writes data to path via a synced temporary file and rename.

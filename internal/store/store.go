@@ -144,6 +144,10 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 		}
 		return s, nil
 	}
+	if err := s.applyReadLimits(ctx); err != nil {
+		_ = s.Close()
+		return nil, err
+	}
 	for _, setting := range []string{
 		"SET autoinstall_known_extensions = false",
 		"SET autoload_known_extensions = false",

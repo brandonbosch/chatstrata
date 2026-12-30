@@ -2,6 +2,8 @@ package redactions
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -229,5 +231,51 @@ func TestPurgePreservesAppendOffsets(t *testing.T) {
 	}
 	if contents[1] != string(second) {
 		t.Fatalf("second append changed: %q", contents[1])
+	}
+}
+
+// Appends to a snapshot source name the content they follow by hash, and a
+// purge changes that content.
+func TestPurgeKeepsAppendsChained(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "chatstrata-go.log")
+	l, err := obslog.Open(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{`{"text":"mail alice@example.com"}` + "\n", `{"text":"mail bob@example.com"}` + "\n", `{"text":"done"}` + "\n"}
+	before := sha256.New()
+	var offset int64
+	for i, line := range lines {
+		o := &obslog.Observation{Source: "omp", Locator: "s", Kind: obslog.Append, Offset: offset, Content: []byte(line)}
+		if i == 0 {
+			o.Kind = obslog.Snapshot
+		}
+		if _, err := l.Append(obslog.Split(o, before)); err != nil {
+			t.Fatal(err)
+		}
+		offset += int64(len(line))
+	}
+	if _, err := Purge(context.Background(), logPath, PurgeOptions{Engine: testEngine(t)}); err != nil {
+		t.Fatal(err)
+	}
+	segs, err := l.Segments(l.Identity.Device)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var content []byte
+	for i, seg := range segs {
+		if err := l.ReadSegment(seg.Path, true, func(o *obslog.Observation, _ obslog.Location) error {
+			sum := sha256.Sum256(content)
+			if i > 0 && (o.Base != hex.EncodeToString(sum[:]) || o.Offset != int64(len(content))) {
+				t.Errorf("append %d no longer follows the content before it", i)
+			}
+			content = append(content, o.Content...)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(segs) != 3 || strings.Contains(string(content), "@example.com") {
+		t.Errorf("%d segments hold %q", len(segs), content)
 	}
 }
