@@ -158,12 +158,15 @@ type CollectorState struct {
 	SHA256  string
 	Mtime   *float64
 	Version string
+	// Tail is the collector's private record for reading only what a redacted
+	// file gained (ADR 0013). Empty means the whole file must be read.
+	Tail string
 }
 
 // CollectorStates returns this device's collector state for a source.
 func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.Key]CollectorState, error) {
 	rows, err := s.conn.QueryContext(ctx, `
-		SELECT scope, locator, length, content_sha256, mtime, version FROM collector_state WHERE source_id = ?`, source)
+		SELECT scope, locator, length, content_sha256, mtime, version, tail_state FROM collector_state WHERE source_id = ?`, source)
 	if err != nil {
 		return nil, err
 	}
@@ -173,15 +176,15 @@ func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.
 		var key obslog.Key
 		var st CollectorState
 		var mtime sql.NullFloat64
-		var version sql.NullString
+		var version, tail sql.NullString
 		key.Source = source
-		if err := rows.Scan(&key.Scope, &key.Locator, &st.Length, &st.SHA256, &mtime, &version); err != nil {
+		if err := rows.Scan(&key.Scope, &key.Locator, &st.Length, &st.SHA256, &mtime, &version, &tail); err != nil {
 			return nil, err
 		}
 		if mtime.Valid {
 			st.Mtime = &mtime.Float64
 		}
-		st.Version = version.String
+		st.Version, st.Tail = version.String, tail.String
 		out[key] = st
 	}
 	return out, rows.Err()
@@ -190,8 +193,8 @@ func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.
 // SetCollectorState records what this device has logged for a conversation.
 func (s *Store) SetCollectorState(ctx context.Context, key obslog.Key, st CollectorState) error {
 	_, err := s.conn.ExecContext(ctx, `
-		INSERT OR REPLACE INTO collector_state (source_id, scope, locator, length, content_sha256, mtime, version)
-		VALUES (?, ?, ?, ?, ?, ?, ?)`, key.Source, key.Scope, key.Locator, st.Length, st.SHA256, st.Mtime, st.Version)
+		INSERT OR REPLACE INTO collector_state (source_id, scope, locator, length, content_sha256, mtime, version, tail_state)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, key.Source, key.Scope, key.Locator, st.Length, st.SHA256, st.Mtime, st.Version, nullIfEmpty(st.Tail))
 	return err
 }
 

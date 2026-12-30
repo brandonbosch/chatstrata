@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix collection stopping with "corrupt segment" after logging a conversation
+  over 32 MiB compressed. The writer and readers now share one limit, and a
+  damaged segment is reported and skipped instead of stopping the daemon or
+  sync. Upgrade every synced device.
+- Limit DuckDB in `serve`, `query` and other readers to 1 GB and two threads,
+  spilling to disk beyond that.
+- Redact and log only what a transcript gained, log Oh My Pi growth as appends,
+  and skip stale copies of a session left by git worktrees.
+
 - Add `./scripts/check.sh` as the one verification command, used by agents and
   CI. `--full` adds `go mod tidy -diff`, the pinned golangci-lint, and the
   release smoke.

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -191,7 +192,9 @@ func (c *Client) sync(ctx context.Context, l *obslog.Log, reseed bool) (Result, 
 		}
 	}
 
-	// Pull.
+	// Pull. A segment that can't be used is reported at the end, after every
+	// other segment has been fetched, so one bad record doesn't stop sync.
+	var rejected []error
 	devices, err := c.Devices(ctx)
 	if err != nil {
 		return res, err
@@ -216,14 +219,22 @@ func (c *Client) sync(ctx context.Context, l *obslog.Log, reseed bool) (Result, 
 			if have[seq] {
 				continue
 			}
-			if err := c.download(ctx, l, d.Device, seq); err != nil {
+			err := c.download(ctx, l, d.Device, seq)
+			if errors.Is(err, errRejected) {
+				rejected = append(rejected, err)
+				continue
+			}
+			if err != nil {
 				return res, err
 			}
 			res.Downloaded++
 		}
 	}
-	return res, nil
+	return res, errors.Join(rejected...)
 }
+
+// errRejected marks a downloaded segment whose contents this log can't accept.
+var errRejected = errors.New("segment rejected")
 
 func (c *Client) download(ctx context.Context, l *obslog.Log, device string, seq uint64) error {
 	resp, err := c.do(ctx, "GET", "/devices/"+device+"/segments/"+strconv.FormatUint(seq, 10), nil)
@@ -238,12 +249,12 @@ func (c *Client) download(ctx context.Context, l *obslog.Log, device string, seq
 	if err != nil {
 		return fmt.Errorf("segment %d of device %s: can't decrypt (wrong space key, or not written by a member): %w", seq, device, err)
 	}
-	plain, err := io.ReadAll(io.LimitReader(r, 2*obslog.MaxSegmentBytes+1<<20))
+	plain, err := io.ReadAll(io.LimitReader(r, obslog.MaxSegmentFileBytes))
 	if err != nil {
 		return fmt.Errorf("segment %d of device %s: %w", seq, device, err)
 	}
 	if err := l.ImportSegment(device, seq, plain); err != nil {
-		return fmt.Errorf("segment %d of device %s: %w", seq, device, err)
+		return fmt.Errorf("%w: segment %d of device %s: %w", errRejected, seq, device, err)
 	}
 	return nil
 }

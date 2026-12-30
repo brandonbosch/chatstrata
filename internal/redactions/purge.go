@@ -2,8 +2,11 @@ package redactions
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"path/filepath"
 	"time"
@@ -86,6 +89,9 @@ func Purge(ctx context.Context, logPath string, opts PurgeOptions) (PurgeStats, 
 	if err != nil {
 		return stats, err
 	}
+	// Rewriting content changes the hashes that later appends to a snapshot
+	// source are chained by (Observation.Base), so rebuild the chain.
+	chains := map[obslog.Key]hash.Hash{}
 	for _, seg := range segs {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -124,6 +130,14 @@ func Purge(ctx context.Context, logPath string, opts PurgeOptions) (PurgeStats, 
 			if changed {
 				o.Redacted = true
 				stats.Redacted++
+			}
+			if chain := chains[o.Key()]; o.Base != "" && chain != nil {
+				o.Base = hex.EncodeToString(chain.Sum(nil))
+			} else if o.Kind == obslog.Snapshot {
+				chains[o.Key()] = sha256.New()
+			}
+			if chain := chains[o.Key()]; chain != nil {
+				_, _ = chain.Write(o.Content)
 			}
 			obs = append(obs, o)
 			return nil

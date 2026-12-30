@@ -1,13 +1,13 @@
 package project
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"runtime"
@@ -70,12 +70,17 @@ func PendingCollection(ctx context.Context, s *store.Store, src model.Source, ha
 }
 
 type collected struct {
-	key   obslog.Key
-	obs   *obslog.Observation
-	state store.CollectorState
-	err   error
-	path  string
-	skip  bool
+	key obslog.Key
+	obs *obslog.Observation
+	// parts is obs as it goes to the log, split when it is large.
+	parts []*obslog.Observation
+	// before hashes the content preceding obs, for sources that are logged as
+	// snapshots but only grew; nil for append-only sources.
+	before hash.Hash
+	state  store.CollectorState
+	err    error
+	path   string
+	skip   bool
 }
 
 // Collect compares each discovered file with what this device last logged
@@ -97,6 +102,7 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 		return result, err
 	}
 
+	handles = dropCopies(handles)
 	work := make(chan model.Handle)
 	out := make(chan collected)
 	largeReads := make(chan struct{}, largeReadSlots)
@@ -117,6 +123,7 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 				key := obslog.Key{Source: src.Name(), Locator: h.SourceNativeID}
 				prev, known := states[key]
 				c := observe(src, h, key, prev, known, incremental, p.Redactor, redacted[key] || p.RedactOnCollect)
+				c.split()
 				if large {
 					<-largeReads
 				}
@@ -160,7 +167,7 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 				return err
 			}
 		}
-		result.Logged += len(batch)
+		result.Logged += len(batchStates)
 		batch, batchStates, batchBytes = nil, nil, 0
 		return nil
 	}
@@ -183,7 +190,7 @@ func (p *Projector) Collect(ctx context.Context, src model.Source, handles []mod
 			result.Failed++
 			_, _ = fmt.Fprintf(errs, "  ! failed to read %s: %s\n", c.path, c.err)
 		case c.obs != nil:
-			batch = append(batch, c.obs)
+			batch = append(batch, c.parts...)
 			batchStates = append(batchStates, c)
 			batchBytes += int64(len(c.obs.Content))
 			if batchBytes >= collectFlushBytes {
@@ -235,9 +242,22 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 		c.skip = true
 		return c
 	}
-	if src.AppendOnly() && h.Content == nil && h.Load == nil && !redactContent && known &&
-		prev.Length > 0 && fi.Size() >= prev.Length {
-		if c, ok := appendFromTail(h, key, prev, mtime); ok {
+	// Files mostly grow at the end, even when a source sometimes rewrites
+	// them, so try reading only what is new.
+	isFile := h.Content == nil && h.Load == nil
+	var policy string
+	if redactContent && redactor != nil {
+		policy = tailPolicy(redactor, h)
+	}
+	if isFile && known && prev.Length > 0 && fi.Size() >= prev.Length {
+		var c collected
+		var ok bool
+		if redactContent {
+			c, ok = redactedTail(src, h, key, prev, mtime, redactor, policy)
+		} else {
+			c, ok = appendFromTail(src, h, key, prev, mtime)
+		}
+		if ok {
 			return c
 		}
 	}
@@ -253,9 +273,10 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 			return c
 		}
 	}
-	if src.AppendOnly() {
+	if src.AppendOnly() || isFile {
 		data = completeLines(data)
 	}
+	raw := data
 	path, project := h.Path, h.Project
 	if redactContent {
 		if redactor == nil {
@@ -280,6 +301,9 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 	}
 	sum := sha256.Sum256(data)
 	c.state = store.CollectorState{Length: int64(len(data)), SHA256: hex.EncodeToString(sum[:]), Mtime: &mtime, Version: h.Version}
+	if redactContent && isFile {
+		c.state.Tail = newTailState(policy, raw, data)
+	}
 	if len(data) == 0 {
 		c.skip = true
 		return c
@@ -296,26 +320,19 @@ func observe(src model.Source, h model.Handle, key obslog.Key, prev store.Collec
 	switch {
 	case known && prev.Length == int64(len(data)) && prev.SHA256 == c.state.SHA256:
 		return c // nothing new; only the mtime changes
-	case src.AppendOnly() && known && prev.Length < int64(len(data)) && sha256Hex(data[:prev.Length]) == prev.SHA256:
+	case (src.AppendOnly() || isFile) && known && prev.Length > 0 && prev.Length < int64(len(data)) && sha256Hex(data[:prev.Length]) == prev.SHA256:
 		obs.Kind, obs.Offset, obs.Content = obslog.Append, prev.Length, data[prev.Length:]
 	case src.AppendOnly() && !known:
 		obs.Kind, obs.Content = obslog.Append, data
 	default:
 		obs.Kind, obs.Content = obslog.Snapshot, data
 	}
+	if !src.AppendOnly() {
+		c.before = sha256.New()
+		_, _ = c.before.Write(data[:obs.Offset])
+	}
 	c.obs = obs
 	return c
-}
-
-// completeLines drops a trailing line that is still being written. A final
-// line without a newline counts as complete only if it is a whole JSON value.
-func completeLines(data []byte) []byte {
-	i := bytes.LastIndexByte(data, '\n')
-	tail := data[i+1:]
-	if len(bytes.TrimSpace(tail)) == 0 || json.Valid(tail) {
-		return data
-	}
-	return data[:i+1]
 }
 
 func redactPreserving(engine *redact.Engine, scope redact.Scope, text string) (string, error) {

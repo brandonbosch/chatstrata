@@ -138,7 +138,7 @@ Retained for compatibility. Go does not generate or migrate embeddings.
   bytes for those conversations.
 - `indexed_segments`: segments already projected; rebuild derives this again.
 - `collector_state`: this device's last logged length, hash, mtime, and source
-  version token (nullable, ADR 0010) per source/scope/locator. A rebuild can
+  version token (nullable, ADR 0010), and tail state (nullable, ADR 0013) per source/scope/locator. A rebuild can
   reconstruct content without this cache.
 - `divergences`: fork and branch message IDs plus device provenance when
   observations disagree.
