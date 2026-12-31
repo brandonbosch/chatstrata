@@ -109,6 +109,9 @@
         "internal/pystr"
       ]
     },
+    "internal/sqldialect": {
+      "may_use": []
+    },
     "internal/sqlfunc": {
       "may_use": []
     },
