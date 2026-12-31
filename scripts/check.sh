@@ -19,6 +19,11 @@ if [ $# -eq 1 ]; then
 	full=1
 fi
 
+# Use the Go version go.mod names, as CI does: standard library behaviour
+# differs between releases, so a newer local Go can hide a failure.
+GOTOOLCHAIN=go$(sed -n 's/^go //p' go.mod)
+export GOTOOLCHAIN
+
 step() { printf '==> %s\n' "$*"; }
 
 step "gofmt"
