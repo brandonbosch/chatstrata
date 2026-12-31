@@ -1,9 +1,7 @@
 package cli
 
 import (
-	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/label"
@@ -16,32 +14,17 @@ import (
 )
 
 // archive is an open archive for writing: the observation log, which is the
-// source of truth, and the DuckDB projection built from it.
+// source of truth, and the database built from it.
 type archive struct {
 	store *store.Store
 	log   *obslog.Log
 	proj  *project.Projector
 }
 
-// logDir is where the observation log of a projection lives: next to it,
-// named after it (chatstrata-go.duckdb -> chatstrata-go.log).
-func logDir(dbPath string) string {
-	return strings.TrimSuffix(dbPath, filepath.Ext(dbPath)) + ".log"
-}
-
-// openArchive opens the projection (taking DuckDB's write lock first, so two
-// writers can't share a log) and its log, and applies any segments the
-// projection hasn't seen yet.
+// openArchive takes the writer lock, opens the database and its log, and
+// applies any segments the database hasn't seen yet.
 func openArchive(e *env, db string) (*archive, error) {
-	dbPath, err := store.ResolvePath(db)
-	if err != nil {
-		return nil, err
-	}
-	return openArchiveAt(e, dbPath, logDir(dbPath))
-}
-
-func openArchiveAt(e *env, dbPath, logPath string) (*archive, error) {
-	a, err := openArchiveAtNoCatchUp(e, dbPath, logPath)
+	a, err := openArchiveNoCatchUp(e, db)
 	if err != nil {
 		return nil, err
 	}
@@ -53,36 +36,45 @@ func openArchiveAt(e *env, dbPath, logPath string) (*archive, error) {
 }
 
 // openArchiveNoCatchUp opens the archive without indexing pending segments.
-// The daemon collects first and runs one catch-up after the relay call, so
-// local and synced segments are projected together.
+// A database that doesn't exist although the log holds content, as after an
+// upgrade from the DuckDB archive, is built from the log first.
 func openArchiveNoCatchUp(e *env, db string) (*archive, error) {
 	dbPath, err := store.ResolvePath(db)
 	if err != nil {
 		return nil, err
 	}
-	return openArchiveAtNoCatchUp(e, dbPath, logDir(dbPath))
-}
-
-func openArchiveAtNoCatchUp(e *env, dbPath, logPath string) (*archive, error) {
-	s, err := store.Open(e.ctx, dbPath)
+	lock, err := lockArchive(e, dbPath)
 	if err != nil {
-		if lockConflict(err) {
-			return nil, fmt.Errorf("%w\nClose other DuckDB connections, including idle Python/notebook analysis sessions. Use `chatstrata query` or MCP for analysis; they close the archive after each request", err)
-		}
+		return nil, err
+	}
+	if err := ensureBuilt(e, lock); err != nil {
+		lock.Release()
+		return nil, err
+	}
+	s, err := store.OpenLocked(e.ctx, lock)
+	if err != nil {
 		return nil, err
 	}
 	s.RawEvents = rawEventsEnabled(e)
-	l, err := obslog.Open(logPath)
+	l, err := obslog.Open(store.LogDir(dbPath))
 	if err != nil {
 		_ = s.Close()
 		return nil, err
 	}
-	proj, err := newProjector(s, l)
+	proj, err := newProjector(s, l, dbPath)
 	if err != nil {
 		_ = s.Close()
 		return nil, err
 	}
 	return &archive{store: s, log: l, proj: proj}, nil
+}
+
+func lockArchive(e *env, dbPath string) (*store.Lock, error) {
+	wait := e.lockWait
+	if wait == 0 {
+		wait = store.DefaultLockWait
+	}
+	return store.AcquireLock(e.ctx, dbPath, wait)
 }
 
 func (a *archive) Close() error { return a.store.Close() }
@@ -101,13 +93,9 @@ func rawEventsEnabled(e *env) bool {
 	return false
 }
 
-// lockConflict reports whether opening an archive failed because another
-// process holds DuckDB's lock on it.
-func lockConflict(err error) bool {
-	return strings.Contains(strings.ToLower(err.Error()), "conflicting lock")
-}
-
-func newProjector(s *store.Store, l *obslog.Log) (*project.Projector, error) {
+// newProjector projects l into s, with the sidecars of the archive at dbPath,
+// which s isn't when it is being built beside it.
+func newProjector(s *store.Store, l *obslog.Log, dbPath string) (*project.Projector, error) {
 	srcs := make(map[string]model.Source, len(sources))
 	for name, src := range sources {
 		srcs[name] = src
@@ -123,7 +111,7 @@ func newProjector(s *store.Store, l *obslog.Log) (*project.Projector, error) {
 	return &project.Projector{
 		Store: s, Log: l, Sources: srcs, Redactor: engine,
 		RedactOnCollect: policy.Collect,
-		RedactionsDir:   redactions.Dir(s.Path),
-		LabelsDir:       label.Dir(s.Path),
+		RedactionsDir:   redactions.Dir(dbPath),
+		LabelsDir:       label.Dir(dbPath),
 	}, nil
 }

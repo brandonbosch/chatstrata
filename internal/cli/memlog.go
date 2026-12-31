@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/diag"
-	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
 // debugEnabled reports whether a command should log memory and timings.
@@ -29,45 +28,30 @@ func debugEnabled(flag bool) bool {
 	return false
 }
 
-// logMemory writes one debug line: phase duration, Go heap, peak RSS and
-// DuckDB's own memory account. A nil store means DuckDB is closed. A zero
-// start omits the duration.
-func logMemory(logger *log.Logger, ctx context.Context, phase string, start time.Time, s *store.Store) {
-	snap := diag.Read()
+// logMemory writes one debug line: phase duration, Go heap and peak RSS,
+// which includes SQLite's memory. A zero start omits the duration.
+func logMemory(logger *log.Logger, phase string, start time.Time) {
 	line := fmt.Sprintf("debug: %s", phase)
 	if !start.IsZero() {
 		line += fmt.Sprintf(" (%s)", time.Since(start).Round(time.Millisecond))
 	}
-	line += ": " + snap.String()
-	if s != nil {
-		if m, err := s.MemoryUsage(ctx); err != nil {
-			line += "; duckdb memory unavailable: " + err.Error()
-		} else {
-			line += "; " + formatDuckDBMemory(m)
-		}
-	}
-	logger.Print(line)
+	logger.Print(line + ": " + diag.Read().String())
 }
 
-func formatDuckDBMemory(m store.MemoryUsage) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "duckdb %s / %s", diag.Bytes(uint64(m.Used)), m.Limit)
-	if m.Temp > 0 {
-		fmt.Fprintf(&b, " temp %s", diag.Bytes(uint64(m.Temp)))
+// noteIgnored tells someone typing a command that a flag of earlier versions
+// no longer does anything. Scheduled jobs, which may still pass it, stay
+// quiet.
+func noteIgnored(e *env, flag, value string) {
+	if value == "" {
+		return
 	}
-	// DuckDB sorts by usage; the top tags name the operator holding it.
-	n := min(3, len(m.Tags))
-	if n > 0 {
-		b.WriteString(" (")
-		for i := range n {
-			if i > 0 {
-				b.WriteString(", ")
-			}
-			fmt.Fprintf(&b, "%s %s", m.Tags[i].Name, diag.Bytes(uint64(m.Tags[i].Used)))
-		}
-		b.WriteString(")")
+	f, ok := e.stderr.(*os.File)
+	if !ok {
+		return
 	}
-	return b.String()
+	if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+		_, _ = fmt.Fprintf(f, "%s is ignored: it configured DuckDB, which chatstrata no longer uses.\n", flag)
+	}
 }
 
 // writeHeapProfile writes a heap profile at a phase boundary when a profile

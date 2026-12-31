@@ -30,7 +30,7 @@ func TestRelayMigrationRestoresRetiredDevice(t *testing.T) {
 	want := withoutPaths(dump(t, a.db))
 	old.Close() // B never connects again, and the old relay is gone.
 
-	root := strings.TrimSuffix(a.db, ".duckdb") + ".log"
+	root := strings.TrimSuffix(a.db, ".sqlite") + ".log"
 	keyBefore, err := os.ReadFile(filepath.Join(root, "space.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestRelayMigrationRestoresRetiredDevice(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		gotBytes, err := os.ReadFile(filepath.Join(strings.TrimSuffix(d.db, ".duckdb")+".log", rel))
+		gotBytes, err := os.ReadFile(filepath.Join(strings.TrimSuffix(d.db, ".sqlite")+".log", rel))
 		if err != nil || !bytes.Equal(gotBytes, wantBytes) {
 			t.Fatalf("restored segment differs: %s (%v)", rel, err)
 		}
@@ -120,7 +120,7 @@ func TestSetRelayRejectsInvalidURLAndUnpairedDevice(t *testing.T) {
 		t.Fatalf("unpaired relay change: output=%q error=%v", out, err)
 	}
 	run(t, "pair", "--relay", srv.URL, "--db", a.db)
-	path := filepath.Join(strings.TrimSuffix(a.db, ".duckdb")+".log", "sync.json")
+	path := filepath.Join(strings.TrimSuffix(a.db, ".sqlite")+".log", "sync.json")
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +156,7 @@ func TestReseedWithReplacementKeyPreservesArchive(t *testing.T) {
 	replacement := httptest.NewServer((&relay.Server{Dir: t.TempDir()}).Handler())
 	defer replacement.Close()
 	space.Relay = replacement.URL
-	if err := devsync.Save(strings.TrimSuffix(a.db, ".duckdb")+".log", space); err != nil {
+	if err := devsync.Save(strings.TrimSuffix(a.db, ".sqlite")+".log", space); err != nil {
 		t.Fatal(err)
 	}
 	run(t, "sync", "--reseed", "--db", a.db)

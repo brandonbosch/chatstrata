@@ -1,8 +1,6 @@
 {
   "ceiling": 400,
   "files": {
-    "internal/cli/read.go": 559,
-    "internal/obslog/obslog.go": 438,
-    "internal/store/ingest.go": 414
+    "internal/obslog/obslog.go": 438
   }
 }

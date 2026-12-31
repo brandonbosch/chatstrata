@@ -4,7 +4,7 @@
 #
 #   scripts/check.sh         gofmt, vet, tests (which include internal/guard), build
 #   scripts/check.sh --full  also go mod tidy -diff, golangci-lint, and the
-#                            release build with the embedded fts extension
+#                            release build and its smoke test
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -51,8 +51,6 @@ go mod tidy -diff
 step "golangci-lint (pinned in go.mod's tool directive)"
 go tool golangci-lint run ./...
 
-step "embedded fts extension"
-go run ./internal/tools/fetchfts
-go test -tags fts_embed ./...
-go build -tags fts_embed -o bin/chatstrata-release ./cmd/chatstrata
+step "release build without cgo, and smoke test"
+CGO_ENABLED=0 go build -trimpath -o bin/chatstrata-release ./cmd/chatstrata
 scripts/smoke-release.sh bin/chatstrata-release

@@ -16,7 +16,7 @@ import (
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
-	s, err := Open(ctx, filepath.Join(t.TempDir(), "a.duckdb"))
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "a.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,10 +70,11 @@ func dump(t *testing.T, s *Store) string {
 	t.Helper()
 	var b strings.Builder
 	for _, q := range []string{
-		`SELECT * EXCLUDE (ingested_at) FROM conversations ORDER BY id`,
+		`SELECT id, source_id, source_native_id, title, project, started_at, ended_at, message_count,
+			content_hash, raw_path, metadata, source_file_mtime FROM conversations ORDER BY id`,
 		`SELECT * FROM messages ORDER BY id`,
-		`SELECT * FROM content_blocks ORDER BY id`,
-		`SELECT * EXCLUDE (ingested_at) FROM raw_events ORDER BY id`,
+		`SELECT id, message_id, block_index, type, text, tool_name, tool_use_id, payload FROM content_blocks ORDER BY id`,
+		`SELECT id, source_id, source_native_conversation_id, raw_path, line_number, payload FROM raw_events ORDER BY id`,
 	} {
 		rows, err := s.conn.QueryContext(context.Background(), q)
 		if err != nil {
@@ -123,30 +124,30 @@ func TestIngestUpdatesInPlace(t *testing.T) {
 		{"grown", func(c *model.Conversation) {
 			*c = *testConv(13)
 			c.Title = model.Ptr("renamed")
-		}, Appended, 10},
+		}, Updated, 10},
 		{"last message gained a block", func(c *model.Conversation) {
 			last := &c.Messages[9]
 			last.Blocks = append(last.Blocks, model.Block{Type: model.BlockText, Text: model.Ptr("more")})
 			c.RawEvents[9] = json.RawMessage(`{"uuid": "m9", "more": true}`)
-		}, Appended, 9},
+		}, Updated, 9},
 		{"middle message changed", func(c *model.Conversation) {
 			c.Messages[4].Blocks[0].Text = model.Ptr("edited")
-		}, Appended, 4},
+		}, Updated, 4},
 		{"shrunk", func(c *model.Conversation) {
 			c.Messages = c.Messages[:6]
 			c.RawEvents = c.RawEvents[:6]
-		}, Appended, 6},
+		}, Updated, 6},
 		{"parent now resolves", func(c *model.Conversation) {
 			// m3's parent only becomes a stored message in this version.
 			c.Messages[3].ParentSourceNativeID = model.Ptr("m10")
 			*c = *withMessage(c, "m10")
-		}, Appended, 3},
+		}, Updated, 3},
 		{"raw path moved", func(c *model.Conversation) {
 			c.RawPath = "/elsewhere/conv-1.jsonl"
-		}, Appended, 0},
+		}, Updated, 0},
 		{"project changed", func(c *model.Conversation) {
 			c.Project = model.Ptr("/other")
-		}, Replaced, 0},
+		}, Updated, 10},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -159,7 +160,7 @@ func TestIngestUpdatesInPlace(t *testing.T) {
 			if _, err := s.Ingest(ctx, "src", before, nil); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := buildRows(conversationID("src", before.SourceNativeID), before)
+			rows, _, err := s.buildRows(ctx, conversationID("src", before.SourceNativeID), before)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -239,67 +240,5 @@ func TestIngestRecoversInterruptedUpdate(t *testing.T) {
 	}
 	if got, want := dump(t, s), dump(t, fresh); got != want {
 		t.Errorf("rows differ from a fresh ingest\n got:\n%s\nwant:\n%s", got, want)
-	}
-}
-
-// TestGrowingSessionsKeepArchiveSmall is the regression test for the archive
-// growing without bound. Sessions that keep growing, re-ingested after every
-// few turns as the daemon does, must leave about as many used blocks as
-// storing their final version once. Rewriting whole conversations left their
-// deleted rows in used blocks, so the archive grew with every update. (Free
-// blocks are DuckDB's own churn from checkpoints and level off; the file
-// size includes them, so it isn't compared.)
-func TestGrowingSessionsKeepArchiveSmall(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	const sessions, active, size, step, rounds = 20, 10, 150, 20, 25
-	conv := func(i, round int) *model.Conversation {
-		n := size
-		if i < active {
-			n += round * step
-		}
-		c := testConv(n)
-		c.SourceNativeID = fmt.Sprintf("conv-%d", i)
-		return c
-	}
-	write := func(path string, rounds []int) (used int64) {
-		for _, round := range rounds {
-			s, err := Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.conn.ExecContext(ctx, `INSERT INTO sources (id, name) VALUES ('src', 'Source') ON CONFLICT DO NOTHING`); err != nil {
-				t.Fatal(err)
-			}
-			for i := range sessions {
-				if round > 0 && i >= active {
-					continue // only the active sessions changed
-				}
-				if _, err := s.Ingest(ctx, "src", conv(i, round), nil); err != nil {
-					t.Fatal(err)
-				}
-			}
-			_ = s.Close() // checkpoints, as every CLI run and daemon cycle does
-		}
-		s, err := OpenReadOnly(ctx, path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = s.Close() }()
-		if err := s.conn.QueryRowContext(ctx, `SELECT used_blocks FROM pragma_database_size()`).Scan(&used); err != nil {
-			t.Fatal(err)
-		}
-		return used
-	}
-
-	all := make([]int, rounds+1)
-	for i := range all {
-		all[i] = i
-	}
-	grown := write(filepath.Join(dir, "grown.duckdb"), all)
-	once := write(filepath.Join(dir, "once.duckdb"), []int{rounds})
-	t.Logf("used blocks after %d rounds of updates: %d; final version stored once: %d", rounds, grown, once)
-	if grown > once*5/4 {
-		t.Errorf("updates left %d used blocks, more than 1.25x the %d of storing the final version once", grown, once)
 	}
 }

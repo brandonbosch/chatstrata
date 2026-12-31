@@ -2,84 +2,128 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
 )
 
-// OpenForReplace opens the archive at path for writing without migrating it
-// or loading extensions, only to hold DuckDB's write lock until ReplaceWith
-// swaps a new file in. It fails while another process has the archive open
-// for writing. A missing archive is created, so nothing else can create one
-// in its place meanwhile.
-//
-// Inside one process DuckDB shares an open database between connections to
-// the same path, so this lock only keeps other processes out.
-func OpenForReplace(ctx context.Context, path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("create archive directory: %w", err)
+// installWait is how long Install waits for readers of the archive it
+// replaces, which have at most a query timeout to finish.
+const installWait = 35 * time.Second
+
+// sidecars are the files SQLite keeps beside a database.
+var sidecars = []string{"-wal", "-shm", "-journal"}
+
+// RemoveBuild deletes a build file and what SQLite kept beside it.
+func RemoveBuild(path string) {
+	for _, suffix := range append([]string{""}, sidecars...) {
+		_ = os.Remove(path + suffix)
 	}
-	return open(ctx, path, path)
 }
 
-// ReplaceWith renames the closed, fully written archive file at src over
-// this store's file and closes the store, which must not be used again.
+// Install puts the closed database file at src in place of the locked
+// archive.
 //
-// The rename happens while this store still holds DuckDB's write lock, so no
-// other process can open the old file meanwhile: it is checkpointed, renamed
-// over, and only then closed. Closing a checkpointed connection that wrote
-// nothing since leaves the new file's write-ahead log alone, so a writer that
-// opens the new file straight away is safe. The old file's WAL is never
-// removed by path: after the checkpoint there is none, and the path may
-// already be the new file's.
-//
-// Windows can't rename over an open file, so there the store is closed just
-// before the rename, leaving a brief window in which another writer could
-// open the old file.
-//
-// If it fails before the rename, the archive is untouched and the store is
-// closed.
-func (s *Store) ReplaceWith(ctx context.Context, src string) (err error) {
-	renamed := false
-	defer func() {
-		if !renamed {
-			_ = s.Close()
-		}
-	}()
-	dst, err := filepath.EvalSymlinks(s.Path)
-	if err != nil {
-		return err
+// A database in WAL mode can't be renamed over safely: whatever opens the new
+// file would read the old file's write-ahead log. So the old database is
+// first switched out of WAL mode, which waits for readers to close and
+// removes its log. If they don't, or anything else fails, the archive is left
+// as it was and src is kept.
+func Install(ctx context.Context, lock *Lock, src string) error {
+	dst := lock.db
+	if resolved, err := filepath.EvalSymlinks(dst); err == nil {
+		dst = resolved
 	}
-	if fi, err := os.Stat(dst); err == nil {
+	if fi, err := os.Stat(src + "-wal"); err == nil && fi.Size() > 0 {
+		return fmt.Errorf("install %s: it was not closed cleanly (%s-wal is left)", src, src)
+	}
+	if err := syncFile(src); err != nil {
+		return fmt.Errorf("install %s: %w", src, err)
+	}
+	fi, err := os.Stat(dst)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	default:
 		if err := os.Chmod(src, fi.Mode().Perm()); err != nil {
 			return err
 		}
 	}
-	if err := syncFile(src); err != nil {
-		return err
-	}
-	if err := s.Checkpoint(ctx); err != nil {
-		return fmt.Errorf("checkpoint %s: %w", dst, err)
-	}
-	if runtime.GOOS == "windows" {
-		renamed = true
-		if err := s.Close(); err != nil {
-			return err
+	// A file that isn't a database, such as an empty or damaged one, has no
+	// log to fold in: whatever is beside it must not apply to the new file.
+	if ok, err := checkFile(dst); err == nil && ok {
+		if err := leaveWAL(ctx, dst); err != nil {
+			return fmt.Errorf("replace %s: %w. The new archive was kept at %s; close what is reading the archive (queries, MCP sessions, notebooks) and run `chatstrata rebuild` again", dst, err, src)
 		}
-		return os.Rename(src, dst)
+	} else {
+		for _, suffix := range sidecars {
+			if err := os.Remove(dst + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
 	}
-	if err := os.Rename(src, dst); err != nil {
-		return err
+	for attempt := 0; ; attempt++ {
+		err = os.Rename(src, dst)
+		// Windows refuses while a reader still has the old file open.
+		if err == nil || runtime.GOOS != "windows" || attempt >= 100 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	renamed = true
+	if err != nil {
+		return fmt.Errorf("replace %s: %w. The new archive was kept at %s", dst, err, src)
+	}
 	_ = syncFile(filepath.Dir(dst))
-	return s.Close()
+	return nil
+}
+
+// leaveWAL folds the write-ahead log of the database at path into it and
+// switches to a rollback journal, so no log file remains.
+func leaveWAL(ctx context.Context, path string) error {
+	deadline := time.Now().Add(installWait)
+	for {
+		err := func() error {
+			db, conn, err := connect(ctx, path, url.Values{}, "busy_timeout=1000")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = db.Close() }()
+			defer func() { _ = conn.Close() }()
+			var mode string
+			if err := conn.QueryRowContext(ctx, "PRAGMA journal_mode=DELETE").Scan(&mode); err != nil {
+				return err
+			}
+			if mode != "delete" {
+				return fmt.Errorf("it stayed in %s mode", mode)
+			}
+			return nil
+		}()
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("it is still open elsewhere: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // syncFile flushes a file, or a directory's entries, to disk.
 func syncFile(path string) error {
-	f, err := os.Open(path)
+	mode := os.O_RDWR
+	if fi, err := os.Stat(path); err == nil && fi.IsDir() {
+		mode = os.O_RDONLY
+	}
+	f, err := os.OpenFile(path, mode, 0)
 	if err != nil {
 		return err
 	}

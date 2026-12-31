@@ -29,8 +29,8 @@ func redactionFixture(t *testing.T) (root, db, log string) {
 	if err := os.WriteFile(filepath.Join(sessionDir, "session.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db = filepath.Join(dir, "archive.duckdb")
-	return root, db, logDir(db)
+	db = filepath.Join(dir, "archive.sqlite")
+	return root, db, store.LogDir(db)
 }
 
 func queryOne(t *testing.T, db, query string) string {
@@ -96,7 +96,7 @@ func TestRedactApplyAndPurge(t *testing.T) {
 	assertRedacted(t, got)
 	title := queryOne(t, db, `SELECT title FROM conversations LIMIT 1`)
 	assertRedacted(t, title)
-	if _, err := os.Stat(filepath.Join(strings.TrimSuffix(db, ".duckdb")+".redactions", "runs")); err != nil {
+	if _, err := os.Stat(filepath.Join(strings.TrimSuffix(db, ".sqlite")+".redactions", "runs")); err != nil {
 		t.Fatalf("redaction sidecar: %v", err)
 	}
 
@@ -155,8 +155,8 @@ func TestRedactPurgeRefusesPairedArchive(t *testing.T) {
 func TestRedactPurgeRequiresHardAndYes(t *testing.T) {
 	isolateRedactionConfig(t)
 	for _, args := range [][]string{
-		{"redact", "purge", "--db", filepath.Join(t.TempDir(), "a.duckdb")},
-		{"redact", "purge", "--hard", "--db", filepath.Join(t.TempDir(), "a.duckdb")},
+		{"redact", "purge", "--db", filepath.Join(t.TempDir(), "a.sqlite")},
+		{"redact", "purge", "--hard", "--db", filepath.Join(t.TempDir(), "a.sqlite")},
 	} {
 		var stdout, stderr bytes.Buffer
 		code := Run(context.Background(), args, &stdout, &stderr)
@@ -197,7 +197,7 @@ func TestRedactScanIsReadOnly(t *testing.T) {
 	if !strings.Contains(out, "Matches:") || strings.Contains(out, "Run:") {
 		t.Fatalf("scan output = %q", out)
 	}
-	if _, err := os.Stat(strings.TrimSuffix(db, ".duckdb") + ".redactions"); !os.IsNotExist(err) {
+	if _, err := os.Stat(strings.TrimSuffix(db, ".sqlite") + ".redactions"); !os.IsNotExist(err) {
 		t.Fatalf("scan wrote a sidecar: %v", err)
 	}
 }

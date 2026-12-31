@@ -50,7 +50,7 @@ func BenchmarkCollection(b *testing.B) {
 	open := func() *Projector {
 		b.Helper()
 		dir := b.TempDir()
-		s, err := store.Open(ctx, filepath.Join(dir, "archive.duckdb"))
+		s, err := store.Open(ctx, filepath.Join(dir, "archive.sqlite"))
 		if err != nil {
 			b.Fatal(err)
 		}

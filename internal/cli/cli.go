@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 	"github.com/brandonbosch/chatstrata/v2/internal/sources/claudecode"
@@ -39,6 +40,8 @@ type env struct {
 	stdout    io.Writer
 	stderr    io.Writer
 	rawEvents bool
+	// lockWait is how long writers wait for another; 0 means the default.
+	lockWait time.Duration
 }
 
 // exitError carries a process exit status up to Run.
@@ -71,7 +74,7 @@ func init() {
 		{"doctor", "Run basic sanity checks on the archive", runDoctor},
 		{"reindex", "Rebuild the full-text search index", runReindex},
 		{"rebuild", "Rebuild the archive from its observation log", runRebuild},
-		{"import-legacy", "Import a Python-era archive into the observation log", runImportLegacy},
+		{"import-legacy", "Removed: import a Python-era archive with chatstrata v2.1.1", runImportLegacy},
 		{"pair", "Set up sync and print a code for adding devices", runPair},
 		{"join", "Join this device to a space with a pairing code", runJoin},
 		{"sync", "Exchange observations with the relay", runSync},

@@ -1,5 +1,5 @@
-// Package store owns the DuckDB archive: opening it, applying the shared
-// schema migrations, and writing parsed conversations.
+// Package store owns the SQLite archive: opening it, applying the schema
+// migrations, and writing parsed conversations (ADR 0016).
 package store
 
 import (
@@ -9,45 +9,46 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-
-	_ "github.com/duckdb/duckdb-go/v2" // registers the "duckdb" driver
+	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/store/migrations"
 )
 
-// Store is an open archive. Writes go through a single connection because
-// explicit transactions and appenders are tied to one connection.
+// Store is an open archive. It uses a single connection, because explicit
+// transactions are tied to one.
 type Store struct {
-	DB        *sql.DB
-	conn      *sql.Conn
-	Path      string
-	ftsLoaded bool
+	DB   *sql.DB
+	conn *sql.Conn
+	Path string
 	// RawEvents controls whether Ingest writes the projection's raw_events
 	// table. The observation log preserves the source bytes; command-line
 	// writers leave this off unless asked (ADR 0011).
 	RawEvents bool
+	// Redacted counts the values Ingest stored redacted.
+	Redacted int
+
+	lock  *Lock
+	inTx  bool
+	stmts map[string]*sql.Stmt
 }
 
-// DefaultPath returns the Go implementation's archive location. During the
-// rewrite it is deliberately a different file from the Python archive
-// (chatstrata.duckdb in the same directory), so running both side by side
-// never mixes their data. CHATSTRATA_GO_DB overrides it.
+// DefaultPath returns the archive location. It is a different file from the
+// retired Python archive (chatstrata.duckdb in the same directory).
+// CHATSTRATA_GO_DB overrides it.
 func DefaultPath() (string, error) {
 	if env := os.Getenv("CHATSTRATA_GO_DB"); env != "" {
-		return expandHome(env)
+		return ResolvePath(env)
 	}
 	dir, err := DataDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "chatstrata-go.duckdb"), nil
+	return filepath.Join(dir, "chatstrata-go.sqlite"), nil
 }
 
 // DataDir matches platformdirs.user_data_dir("chatstrata") used by Python.
@@ -71,218 +72,162 @@ func DataDir() (string, error) {
 	return filepath.Join(home, ".local", "share", "chatstrata"), nil
 }
 
-// ResolvePath returns the --db override if given, else the default.
+// ResolvePath returns the --db override if given, else the default. A path
+// that names a DuckDB archive of an earlier version, as installed schedules
+// and environments still do, means the .sqlite file beside it, which shares
+// its log, redactions and labels.
 func ResolvePath(override string) (string, error) {
-	if override != "" {
-		return expandHome(override)
+	if override == "" {
+		return DefaultPath()
 	}
-	return DefaultPath()
+	p := override
+	if p == "~" || strings.HasPrefix(p, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("expand %s: %w", p, err)
+		}
+		p = filepath.Join(home, p[1:])
+	}
+	if ext := filepath.Ext(p); strings.EqualFold(ext, ".duckdb") {
+		p = strings.TrimSuffix(p, ext) + ".sqlite"
+	}
+	return p, nil
 }
 
-func expandHome(p string) (string, error) {
-	if p != "~" && !strings.HasPrefix(p, "~/") {
-		return p, nil
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", fmt.Errorf("expand %s: %w", p, err)
-	}
-	return filepath.Join(home, p[1:]), nil
+// sibling is the file or directory beside the archive that shares its name.
+func sibling(dbPath, ext string) string {
+	return strings.TrimSuffix(dbPath, filepath.Ext(dbPath)) + ext
 }
 
-// Open opens (creating if needed) the archive for reading and writing and
-// applies pending migrations.
+// LogDir is where the observation log of a projection lives: next to it,
+// named after it (chatstrata-go.sqlite -> chatstrata-go.log).
+func LogDir(dbPath string) string { return sibling(dbPath, ".log") }
+
+// Open takes the writer lock, waiting DefaultLockWait for it, and opens the
+// archive for writing, creating and migrating it as needed.
 func Open(ctx context.Context, path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, fmt.Errorf("create archive directory: %w", err)
-	}
-	s, err := open(ctx, path, path)
+	lock, err := AcquireLock(ctx, path, DefaultLockWait)
 	if err != nil {
 		return nil, err
 	}
+	return OpenLocked(ctx, lock)
+}
+
+// OpenLocked opens the locked archive for writing. The store takes over the
+// lock and releases it on Close, or now if opening fails.
+func OpenLocked(ctx context.Context, lock *Lock) (*Store, error) {
+	s, err := openWriter(ctx, lock.db, "synchronous=NORMAL", "cache_size=-32768")
+	if err != nil {
+		lock.Release()
+		return nil, err
+	}
+	s.lock = lock
+	return s, nil
+}
+
+// OpenBuild opens a new archive file that nothing else can see yet, to be
+// installed with Install. It skips syncing to disk, which Install does once.
+func OpenBuild(ctx context.Context, path string) (*Store, error) {
+	return openWriter(ctx, path, "synchronous=OFF", "cache_size=-32768")
+}
+
+func openWriter(ctx context.Context, path string, pragmas ...string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create archive directory: %w", err)
+	}
+	// SQLite gives its -wal and -shm files the database's permissions.
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if _, err := checkFile(path); err != nil {
+		return nil, err
+	}
+	db, conn, err := connect(withWriterMemory(ctx), path, nil,
+		append([]string{"busy_timeout=10000", "journal_mode=WAL", "foreign_keys=ON", "journal_size_limit=67108864"}, pragmas...)...)
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{DB: db, conn: conn, Path: path, RawEvents: true, stmts: map[string]*sql.Stmt{}}
 	if err := s.migrate(ctx); err != nil {
 		_ = s.Close()
 		return nil, err
 	}
-	s.LoadFTS(ctx)
 	return s, nil
 }
 
-// ErrNoArchive is returned by OpenReadOnly when the archive doesn't exist yet.
-var ErrNoArchive = errors.New("no archive")
-
-// DuckDB can share an engine instance between read-only connections in one
-// process. Configure it once, before concurrent MCP requests can use it.
-var readOnlyMu sync.Mutex
-
-// OpenReadOnly opens an existing archive without taking the write lock.
-func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
-	readOnlyMu.Lock()
-	defer readOnlyMu.Unlock()
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("%w at %s", ErrNoArchive, path)
-	}
-	s, err := open(ctx, path, path+"?access_mode=READ_ONLY")
-	if err != nil {
-		return nil, err
-	}
-	s.LoadFTS(ctx)
-	// Read-only database mode does not prevent SELECT from reading arbitrary
-	// files or installing an extension. Load our trusted FTS first, then
-	// restrict and lock the engine before accepting any agent/user SQL.
-	var locked, external, autoinstall, autoload bool
-	if err := s.conn.QueryRowContext(ctx, `SELECT current_setting('lock_configuration'),
-		current_setting('enable_external_access'), current_setting('autoinstall_known_extensions'),
-		current_setting('autoload_known_extensions')`).Scan(&locked, &external, &autoinstall, &autoload); err != nil {
-		_ = s.Close()
-		return nil, fmt.Errorf("check archive query restrictions: %w", err)
-	}
-	if locked {
-		if external || autoinstall || autoload {
-			_ = s.Close()
-			return nil, errors.New("archive query configuration is locked without required restrictions")
-		}
-		return s, nil
-	}
-	if err := s.applyReadLimits(ctx); err != nil {
-		_ = s.Close()
-		return nil, err
-	}
-	for _, setting := range []string{
-		"SET autoinstall_known_extensions = false",
-		"SET autoload_known_extensions = false",
-		"SET enable_external_access = false",
-		"SET lock_configuration = true",
-	} {
-		if _, err := s.conn.ExecContext(ctx, setting); err != nil {
-			_ = s.Close()
-			return nil, fmt.Errorf("restrict archive query access: %w", err)
-		}
-	}
-	return s, nil
-}
-
-func open(ctx context.Context, path, dsn string) (*Store, error) {
-	db, err := sql.Open("duckdb", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("open %s: %w", path, err)
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("open %s: %w", path, err)
-	}
-	if err := applyMemoryLimit(ctx, conn); err != nil {
-		_ = conn.Close()
-		_ = db.Close()
-		return nil, err
-	}
-	return &Store{DB: db, conn: conn, Path: path, RawEvents: true}, nil
-}
-
+// Close closes the archive and releases the writer lock, if held.
 func (s *Store) Close() error {
+	if s.lock != nil {
+		// Keeps the query planner's statistics roughly current; cheap when
+		// nothing needs analyzing.
+		_, _ = s.conn.ExecContext(context.Background(), "PRAGMA optimize")
+	}
+	for _, st := range s.stmts {
+		_ = st.Close()
+	}
+	s.stmts = nil
 	_ = s.conn.Close()
-	return s.DB.Close()
+	err := s.DB.Close()
+	if s.lock != nil {
+		s.lock.Release()
+		s.lock = nil
+	}
+	return err
 }
 
-// Conn returns the store's single connection, for queries that must see
-// connection-local state such as loaded extensions.
+// Conn returns the store's single connection.
 func (s *Store) Conn() *sql.Conn { return s.conn }
 
-// LoadFTS loads the full-text search extension: the one embedded in release
-// builds, else one installed with InstallFTS. It never downloads anything.
-func (s *Store) LoadFTS(ctx context.Context) bool {
-	if s.ftsLoaded {
-		return true
+// Atomic runs fn in one transaction. Calls inside fn join it. Readers see
+// all of its changes or none, and a crash leaves none.
+func (s *Store) Atomic(ctx context.Context, fn func() error) (err error) {
+	if s.inTx {
+		return fn()
 	}
-	// Another read connection may already have loaded FTS and locked this
-	// shared engine. Reuse it without another LOAD or filesystem operation.
-	if err := s.conn.QueryRowContext(ctx, "SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'fts'").Scan(&s.ftsLoaded); err == nil && s.ftsLoaded {
-		return true
+	if _, err := s.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return fmt.Errorf("begin transaction: %w", err)
 	}
-	if path, err := ftsExtensionFile(); err == nil && path != "" {
-		if _, err := s.conn.ExecContext(ctx, "LOAD "+sqlString(path)); err == nil {
-			s.ftsLoaded = true
-			return true
+	s.inTx = true
+	done := false
+	defer func() {
+		s.inTx = false
+		if !done {
+			// SQLite may have rolled back already; nothing to report then.
+			_, _ = s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
 		}
+	}()
+	if err := fn(); err != nil {
+		return err
 	}
-	_, err := s.conn.ExecContext(ctx, "LOAD fts")
-	s.ftsLoaded = err == nil
-	return err == nil
-}
-
-// FTSEmbedded reports whether this build carries the fts extension.
-func FTSEmbedded() bool { return len(embeddedFTS) > 0 }
-
-func sqlString(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
-
-// InstallFTS downloads the DuckDB full-text search extension. This is the
-// one network call search needs, so it only happens when the user asks.
-func (s *Store) InstallFTS(ctx context.Context) error {
-	if _, err := s.conn.ExecContext(ctx, "INSTALL fts"); err != nil {
-		return fmt.Errorf("install fts extension: %w", err)
+	if _, err := s.conn.ExecContext(ctx, "COMMIT"); err != nil {
+		return fmt.Errorf("commit: %w", err)
 	}
-	if _, err := s.conn.ExecContext(ctx, "LOAD fts"); err != nil {
-		return fmt.Errorf("load fts extension: %w", err)
-	}
+	done = true
 	return nil
 }
 
-// RebuildFTS recreates the full-text index over content_blocks.text, with the
-// same settings as the Python implementation.
-func (s *Store) RebuildFTS(ctx context.Context) error {
-	if _, err := s.conn.ExecContext(ctx,
-		`PRAGMA create_fts_index('content_blocks', 'id', 'text', stemmer='porter', stopwords='english', overwrite=1)`); err != nil {
-		return err
+// Exec runs a statement that is used often, preparing it once. It joins the
+// transaction of an enclosing Atomic.
+func (s *Store) Exec(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	st, ok := s.stmts[query]
+	if !ok {
+		var err error
+		if st, err = s.conn.PrepareContext(ctx, query); err != nil {
+			return nil, err
+		}
+		s.stmts[query] = st
 	}
-	var indexed int64
-	if err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM fts_main_content_blocks.docs`).Scan(&indexed); err != nil {
-		return fmt.Errorf("count search index documents: %w", err)
-	}
-	return s.writeFTSMeta(ctx, indexed, 0)
+	return st.ExecContext(ctx, args...)
 }
 
-// FTSCoverage reports how much of content_blocks the full-text index covers:
-// whether an index exists, how many blocks it holds, and how many blocks
-// with text it doesn't hold yet. LoadFTS must have succeeded.
-func (s *Store) FTSCoverage(ctx context.Context) (exists bool, indexed, pending int64, err error) {
-	var n int
-	if err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM information_schema.tables
-		WHERE table_schema = 'fts_main_content_blocks' AND table_name = 'docs'`).Scan(&n); err != nil || n == 0 {
-		return false, 0, 0, err
-	}
-	err = s.conn.QueryRowContext(ctx, `
-		SELECT (SELECT count(*) FROM fts_main_content_blocks.docs),
-		       (SELECT count(*) FROM content_blocks cb WHERE cb.text IS NOT NULL
-		          AND NOT EXISTS (SELECT 1 FROM fts_main_content_blocks.docs d WHERE d.name = cb.id))`).Scan(&indexed, &pending)
-	return true, indexed, pending, err
-}
+// ErrNewerSchema means a newer chatstrata wrote the archive.
+var ErrNewerSchema = errors.New("archive was written by a newer chatstrata")
 
-// FTS rebuild policy. DuckDB can't update a full-text index in place, and a
-// rebuild costs time proportional to the whole archive, so it waits until
-// the blocks not yet indexed are a fair share of it: the index grows
-// geometrically and the cost per new block stays constant. Search covers
-// the blocks in between with substring matching.
-const (
-	ftsMinPending   = 2000
-	ftsPendingShare = 0.05
-)
-
-// FTSNeedsRebuild applies that policy: no index yet, or enough new blocks.
-func FTSNeedsRebuild(exists bool, indexed, pending int64) bool {
-	if !exists {
-		return true
-	}
-	return pending >= max(ftsMinPending, int64(float64(indexed)*ftsPendingShare))
-}
-
-type migration struct {
-	version int
-	name    string
-	fsys    fs.FS
-	path    string
-}
-
+// SchemaVersion returns the archive's schema version, or 0 without a schema.
 func (s *Store) SchemaVersion(ctx context.Context) int {
 	var v string
 	if err := s.conn.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'schema_version'`).Scan(&v); err != nil {
@@ -292,53 +237,69 @@ func (s *Store) SchemaVersion(ctx context.Context) int {
 	return n
 }
 
-// migrate applies the numbered embedded migrations, preserving the original
-// version numbering for existing Go installations and legacy SQL compatibility.
-func (s *Store) migrate(ctx context.Context) error {
-	type source struct {
-		fsys fs.FS
-		dir  string
+type migration struct {
+	version int
+	name    string
+}
+
+func allMigrations() ([]migration, error) {
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		return nil, fmt.Errorf("read migrations: %w", err)
 	}
 	var all []migration
-	for _, src := range []source{{migrations.FS, "."}} {
-		entries, err := fs.ReadDir(src.fsys, src.dir)
-		if err != nil {
-			return fmt.Errorf("read migrations: %w", err)
+	for _, e := range entries {
+		prefix, _, ok := strings.Cut(e.Name(), "_")
+		v, err := strconv.Atoi(prefix)
+		if !ok || err != nil {
+			return nil, fmt.Errorf("migration %s: name must start with a number", e.Name())
 		}
-		for _, e := range entries {
-			if !strings.HasSuffix(e.Name(), ".sql") {
-				continue
-			}
-			prefix, _, ok := strings.Cut(e.Name(), "_")
-			v, err := strconv.Atoi(prefix)
-			if !ok || err != nil {
-				return fmt.Errorf("migration %s: name must start with a number", e.Name())
-			}
-			all = append(all, migration{version: v, name: e.Name(), fsys: src.fsys, path: path.Join(src.dir, e.Name())})
-		}
+		all = append(all, migration{version: v, name: e.Name()})
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].version < all[j].version })
 	for i := 1; i < len(all); i++ {
 		if all[i].version == all[i-1].version {
-			return fmt.Errorf("migrations %s and %s share version %d", all[i-1].name, all[i].name, all[i].version)
+			return nil, fmt.Errorf("migrations %s and %s share version %d", all[i-1].name, all[i].name, all[i].version)
 		}
 	}
+	return all, nil
+}
 
+func newerSchema(path string, have, known int) error {
+	return fmt.Errorf("%w: %s has schema %d and this version knows %d; upgrade chatstrata (check `chatstrata version` and which binary the daemon runs)",
+		ErrNewerSchema, path, have, known)
+}
+
+// migrate applies the embedded migrations the archive doesn't have, each in
+// its own transaction with its version number.
+func (s *Store) migrate(ctx context.Context) error {
+	all, err := allMigrations()
+	if err != nil {
+		return err
+	}
 	current := s.SchemaVersion(ctx)
+	if latest := all[len(all)-1].version; current > latest {
+		return newerSchema(s.Path, current, latest)
+	}
 	for _, m := range all {
 		if m.version <= current {
 			continue
 		}
-		body, err := fs.ReadFile(m.fsys, m.path)
+		body, err := fs.ReadFile(migrations.FS, m.name)
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", m.name, err)
 		}
-		if _, err := s.conn.ExecContext(ctx, string(body)); err != nil {
-			return fmt.Errorf("apply migration %s: %w", m.name, err)
-		}
-		if _, err := s.conn.ExecContext(ctx,
-			`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`, strconv.Itoa(m.version)); err != nil {
-			return fmt.Errorf("record migration %s: %w", m.name, err)
+		started := time.Now()
+		err = s.Atomic(ctx, func() error {
+			if _, err := s.conn.ExecContext(ctx, string(body)); err != nil {
+				return err
+			}
+			_, err := s.conn.ExecContext(ctx,
+				`INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)`, strconv.Itoa(m.version))
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("apply migration %s (after %s): %w", m.name, time.Since(started).Round(time.Millisecond), err)
 		}
 	}
 	return nil

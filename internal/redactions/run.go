@@ -23,9 +23,10 @@ import (
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/redact"
+	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
-// Dir is the sidecar next to a DuckDB archive: chatstrata-go.duckdb ->
+// Dir is the sidecar next to an archive: chatstrata-go.sqlite ->
 // chatstrata-go.redactions.
 func Dir(dbPath string) string {
 	return strings.TrimSuffix(dbPath, filepath.Ext(dbPath)) + ".redactions"
@@ -35,10 +36,10 @@ func Dir(dbPath string) string {
 type TargetKind string
 
 const (
-	TargetBlockText         TargetKind = "content_blocks.text"
-	TargetBlockPayload      TargetKind = "content_blocks.payload"
-	TargetRawEventPayload   TargetKind = "raw_events.payload"
-	TargetConversationTitle TargetKind = "conversations.title"
+	TargetBlockText         TargetKind = store.TargetBlockText
+	TargetBlockPayload      TargetKind = store.TargetBlockPayload
+	TargetRawEventPayload   TargetKind = store.TargetRawEventPayload
+	TargetConversationTitle TargetKind = store.TargetConversationTitle
 )
 
 func (k TargetKind) valid() bool {
@@ -137,7 +138,7 @@ func WriteRun(dir string, header Header, records []Record) (string, error) {
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
-	path := filepath.Join(runs, header.RunID+".jsonl.zst")
+	path := filepath.Join(runs, header.RunID+runSuffix)
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return "", err
 	}
@@ -156,9 +157,11 @@ func recordsAsAny(records []Record) []any {
 	return out
 }
 
-// ReadRuns reads every run file in lexical order (fixed-width timestamps make
+const runSuffix = ".jsonl.zst"
+
+// runPaths lists the run files in lexical order (fixed-width timestamps make
 // that creation order). A missing directory is an empty log.
-func ReadRuns(dir string) ([]Run, error) {
+func runPaths(dir string) ([]string, error) {
 	runsDir := filepath.Join(dir, "runs")
 	entries, err := os.ReadDir(runsDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -169,11 +172,20 @@ func ReadRuns(dir string) ([]Run, error) {
 	}
 	var paths []string
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".jsonl.zst") {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), runSuffix) {
 			paths = append(paths, filepath.Join(runsDir, e.Name()))
 		}
 	}
 	sort.Strings(paths)
+	return paths, nil
+}
+
+// ReadRuns reads every run file in creation order.
+func ReadRuns(dir string) ([]Run, error) {
+	paths, err := runPaths(dir)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]Run, 0, len(paths))
 	for _, path := range paths {
 		run, err := readRun(path)

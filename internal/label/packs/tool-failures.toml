@@ -22,24 +22,28 @@ WITH screened_convs AS (
       AND value > 0.65
 ),
 results AS (
-    SELECT
-        m.conversation_id,
-        cb.tool_use_id,
-        cb.text AS result_text,
-        coalesce(
-            try_cast(cb.payload->>'is_error' AS BOOLEAN),
-            try_cast(cb.payload->>'isError' AS BOOLEAN),
-            CASE WHEN cb.payload->>'status' IN ('error', 'failed') THEN TRUE END,
-            CASE WHEN try_cast(cb.payload->>'exit_code' AS INTEGER) <> 0 THEN TRUE END
-        ) AS reported_error,
-        try_cast(cb.payload->>'exit_code' AS INTEGER) AS exit_code
-    FROM content_blocks cb
-    JOIN messages m ON m.id = cb.message_id
-    JOIN screened_convs sc ON sc.conversation_id = m.conversation_id
-    WHERE cb.type = 'tool_result' AND cb.tool_use_id IS NOT NULL
-    QUALIFY row_number() OVER (
-        PARTITION BY m.conversation_id, cb.tool_use_id ORDER BY m.sequence_index
-    ) = 1
+    SELECT conversation_id, tool_use_id, result_text, reported_error, exit_code
+    FROM (
+        SELECT
+            m.conversation_id,
+            cb.tool_use_id,
+            cb.text AS result_text,
+            coalesce(
+                CASE lower(cb.payload->>'is_error') WHEN 'true' THEN 1 WHEN '1' THEN 1 WHEN 'false' THEN 0 WHEN '0' THEN 0 END,
+                CASE lower(cb.payload->>'isError') WHEN 'true' THEN 1 WHEN '1' THEN 1 WHEN 'false' THEN 0 WHEN '0' THEN 0 END,
+                CASE WHEN cb.payload->>'status' IN ('error', 'failed') THEN 1 END,
+                CASE WHEN cb.payload->>'exit_code' NOT GLOB '*[^0-9-]*' AND CAST(cb.payload->>'exit_code' AS INTEGER) <> 0 THEN 1 END
+            ) AS reported_error,
+            CASE WHEN cb.payload->>'exit_code' NOT GLOB '*[^0-9-]*' THEN CAST(cb.payload->>'exit_code' AS INTEGER) END AS exit_code,
+            row_number() OVER (
+                PARTITION BY m.conversation_id, cb.tool_use_id ORDER BY m.sequence_index
+            ) AS rk
+        FROM content_blocks cb
+        JOIN messages m ON m.id = cb.message_id
+        JOIN screened_convs sc ON sc.conversation_id = m.conversation_id
+        WHERE cb.type = 'tool_result' AND cb.tool_use_id IS NOT NULL
+    )
+    WHERE rk = 1
 ),
 ordered_calls AS (
     SELECT
@@ -57,10 +61,10 @@ ordered_calls AS (
         r.result_text,
         r.reported_error,
         r.exit_code,
-        lead(cb.tool_name || ': ' || left(coalesce(r.result_text, '(no output)'), 250), 1) OVER (
+        lead(cb.tool_name || ': ' || substr(coalesce(r.result_text, '(no output)'), 1, 250), 1) OVER (
             PARTITION BY m.conversation_id ORDER BY m.sequence_index, cb.block_index
         ) AS next_call_1,
-        lead(cb.tool_name || ': ' || left(coalesce(r.result_text, '(no output)'), 250), 2) OVER (
+        lead(cb.tool_name || ': ' || substr(coalesce(r.result_text, '(no output)'), 1, 250), 2) OVER (
             PARTITION BY m.conversation_id ORDER BY m.sequence_index, cb.block_index
         ) AS next_call_2
     FROM content_blocks cb
@@ -86,7 +90,7 @@ SELECT
     result_text,
     reported_error,
     exit_code,
-    coalesce(next_call_1, '(none)') || chr(10) || coalesce(next_call_2, '(none)') AS following_calls
+    coalesce(next_call_1, '(none)') || char(10) || coalesce(next_call_2, '(none)') AS following_calls
 FROM ordered_calls
 """
 
@@ -95,7 +99,7 @@ harness = { column = "source_id" }
 tool_name = { column = "tool_name" }
 arguments = { column = "arguments", unwrap = true, json = true, clip = 2000 }
 result = { column = "result_text", clip = 3000, default = "(no output)" }
-harness_flagged_error = { column = "reported_error" }
+harness_flagged_error = { column = "reported_error", bool = true }
 exit_code = { column = "exit_code" }
 following_calls = { column = "following_calls", clip = 700 }
 

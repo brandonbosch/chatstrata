@@ -15,8 +15,9 @@ func (a archiveReader) schema(ctx context.Context) (string, error) {
 	}
 	defer func() { _ = s.Close() }()
 	conn := s.Conn()
-	rows, err := conn.QueryContext(ctx, `SELECT table_name, table_type FROM information_schema.tables
-		WHERE table_schema = 'main' ORDER BY table_type, table_name`)
+	rows, err := conn.QueryContext(ctx, `SELECT name, type FROM sqlite_schema
+		WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\' AND name NOT LIKE 'search\_index%' ESCAPE '\'
+		ORDER BY type, name`)
 	if err != nil {
 		return "", err
 	}
@@ -35,20 +36,20 @@ func (a archiveReader) schema(ctx context.Context) (string, error) {
 	}
 
 	columnLines := func(table string) ([]string, error) {
-		cols, err := conn.QueryContext(ctx, `SELECT column_name, data_type, is_nullable
-			FROM information_schema.columns WHERE table_name = ? ORDER BY ordinal_position`, table)
+		cols, err := conn.QueryContext(ctx, `SELECT name, type, "notnull" FROM pragma_table_info(?) ORDER BY cid`, table)
 		if err != nil {
 			return nil, err
 		}
 		defer func() { _ = cols.Close() }()
 		var lines []string
 		for cols.Next() {
-			var name, dtype, nullable string
-			if err := cols.Scan(&name, &dtype, &nullable); err != nil {
+			var name, dtype string
+			var notNull bool
+			if err := cols.Scan(&name, &dtype, &notNull); err != nil {
 				return nil, err
 			}
 			line := fmt.Sprintf("    %-30s %s", name, dtype)
-			if nullable == "YES" {
+			if !notNull {
 				line += " (nullable)"
 			}
 			lines = append(lines, line)
@@ -62,7 +63,7 @@ func (a archiveReader) schema(ctx context.Context) (string, error) {
 	var schemaParts, statsParts []string
 	for _, t := range tables {
 		label := "TABLE"
-		if t.kind == "VIEW" {
+		if t.kind == "view" {
 			label = "VIEW"
 		}
 		lines, err := columnLines(t.name)
@@ -96,11 +97,10 @@ func (a archiveReader) schema(ctx context.Context) (string, error) {
 - git_evidence.conversation_id -> conversations.id
 - git_evidence.block_id -> content_blocks.id (the tool_use that ran git commit)
 
-## Full-Text Search (BM25)
-Use: fts_main_content_blocks.match_bm25(cb.id, 'your search terms')
-Returns a float score (higher = more relevant), NULL for non-matches.
-Filter with: WHERE fts_main_content_blocks.match_bm25(cb.id, 'term') IS NOT NULL
-Order by score DESC for relevance ranking.
+## Full-Text Search (FTS5)
+search_index indexes content_blocks.text; its rowid is content_blocks.block_rowid.
+FROM search_index JOIN content_blocks cb ON cb.block_rowid = search_index.rowid
+WHERE search_index MATCH 'search terms' ORDER BY rank
 
 ## Example Queries
 %s

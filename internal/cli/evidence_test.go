@@ -17,7 +17,7 @@ func TestDoctorReportsStaleEvidence(t *testing.T) {
 	if out := run(t, "doctor", "--db", db); strings.Contains(out, message) {
 		t.Errorf("fresh archive reported:\n%s", out)
 	}
-	for _, sql := range []string{`DELETE FROM evidence_state`, `DROP TABLE evidence_state`} {
+	for _, sql := range []string{`DELETE FROM evidence_state`} {
 		s, err := store.Open(context.Background(), db)
 		if err != nil {
 			t.Fatal(err)

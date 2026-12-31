@@ -106,17 +106,18 @@ func parseInterval(v string) (time.Duration, error) {
 }
 
 func scheduleInstall(e *env, s *scheduler, args []string) error {
-	fs := newFlagSet(e, "schedule install", "schedule install [--interval 5m] [--binary PATH] [--db PATH] [--debug] [--profile-dir DIR] [--memory-limit SIZE] [--raw-events]")
+	fs := newFlagSet(e, "schedule install", "schedule install [--interval 5m] [--binary PATH] [--db PATH] [--debug] [--profile-dir DIR] [--raw-events]")
 	intervalFlag := fs.String("interval", "5m", "Time between collect-and-sync runs (e.g. 5m, 1h).")
 	binary := fs.String("binary", "", "Path to the chatstrata binary (default: this binary).")
 	db := fs.String("db", "", "Database the daemon uses (default: the usual one).")
 	debug := fs.Bool("debug", false, "Run the daemon with per-phase memory logging (`daemon --debug`).")
 	profileDir := fs.String("profile-dir", "", "Write daemon heap profiles here at each phase boundary (`daemon --profile-dir`).")
-	memoryLimit := fs.String("memory-limit", "", "Cap the daemon's DuckDB memory (e.g. 512MB) (`daemon --memory-limit`).")
+	memoryLimit := fs.String("memory-limit", "", "Ignored.")
 	rawEvents := fs.Bool("raw-events", false, "Keep raw source events in the projection (`daemon --raw-events`).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
+	noteIgnored(e, "--memory-limit", *memoryLimit)
 	interval, err := parseInterval(*intervalFlag)
 	if err != nil {
 		return usageError{err.Error()}
@@ -144,7 +145,7 @@ func scheduleInstall(e *env, s *scheduler, args []string) error {
 		}
 		argv = append(argv, "--db", path)
 	}
-	argv, err = appendDaemonFlags(argv, *debug, *profileDir, *memoryLimit, *rawEvents)
+	argv, err = appendDaemonFlags(argv, *debug, *profileDir, *rawEvents)
 	if err != nil {
 		return err
 	}

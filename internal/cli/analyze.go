@@ -63,6 +63,13 @@ func sourceFilter(source, column string) (string, []any) {
 	return "AND " + column + " = ?", []any{source}
 }
 
+// periods give the first day of the period a message falls in, as a timestamp.
+var periods = map[string]string{
+	"day":   `date(m.created_at) || ' 00:00:00.000000Z'`,
+	"week":  `date(m.created_at, 'weekday 0', '-6 days') || ' 00:00:00.000000Z'`,
+	"month": `date(m.created_at, 'start of month') || ' 00:00:00.000000Z'`,
+}
+
 func runAnalyzeActivity(e *env, name string, args []string) error {
 	fs := newFlagSet(e, "analyze activity", "analyze activity [--by day|week|month] [--source NAME] [--db PATH] [--json]")
 	by := fs.String("by", "month", "Time granularity: day, week or month.")
@@ -72,9 +79,8 @@ func runAnalyzeActivity(e *env, name string, args []string) error {
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	switch *by {
-	case "day", "week", "month":
-	default:
+	period, ok := periods[*by]
+	if !ok {
 		return usageError{"--by must be day, week or month"}
 	}
 	tmpl, err := loadQuery(name)
@@ -82,7 +88,7 @@ func runAnalyzeActivity(e *env, name string, args []string) error {
 		return err
 	}
 	filter, params := sourceFilter(*source, "c.source_id")
-	return runAnalysisQuery(e, *db, fillTemplate(tmpl, map[string]string{"granularity": *by, "source_filter": filter}), params, *asJSON)
+	return runAnalysisQuery(e, *db, fillTemplate(tmpl, map[string]string{"period": period, "source_filter": filter}), params, *asJSON)
 }
 
 func runAnalyzeTools(e *env, name string, args []string) error {

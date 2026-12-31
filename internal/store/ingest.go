@@ -3,240 +3,128 @@ package store
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"time"
-
-	duckdb "github.com/duckdb/duckdb-go/v2"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 )
 
+// Action says what Ingest did with a conversation.
 type Action int
 
 const (
 	Unchanged Action = iota
 	Inserted
-	Replaced
-	// Appended means only rows past the stored ones were written (and any
-	// stored rows after the first difference rewritten).
-	Appended
+	// Updated means the stored conversation was brought up to date in place.
+	Updated
 )
 
 // EnsureSource registers a source, or refreshes its version and timestamp.
 func (s *Store) EnsureSource(ctx context.Context, src model.Source) error {
-	_, err := s.conn.ExecContext(ctx, `
-		INSERT INTO sources (id, name, adapter_version, config, last_ingested)
-		VALUES (?, ?, ?, NULL, now())
+	now := Now()
+	_, err := s.Exec(ctx, `
+		INSERT INTO sources (id, name, adapter_version, first_seen, last_ingested)
+		VALUES (?, ?, ?, ?, ?)
 		ON CONFLICT (id) DO UPDATE SET
 			adapter_version = excluded.adapter_version,
-			config = excluded.config,
-			last_ingested = now()`,
-		src.Name(), src.DisplayName(), src.Version())
+			last_ingested = excluded.last_ingested`,
+		src.Name(), src.DisplayName(), src.Version(), now, now)
 	if err != nil {
 		return fmt.Errorf("register source %s: %w", src.Name(), err)
 	}
 	return nil
 }
 
-// Ingest stores a conversation, replacing any earlier version of it.
+// Ingest stores a conversation, replacing any earlier version of it, in one
+// transaction.
 //
 // An unchanged conversation (same content hash) only has its mtime refreshed.
 // A changed one keeps the stored messages and raw events that are already
 // exactly what it would write (the usual case: a transcript that grew), and
-// rewrites only the rows after the first difference. Rewriting whole
-// conversations leaves dead space in the DuckDB file that it never gives
-// back, so an archive that rewrote its active sessions on every sync grew
-// without bound. Ids are deterministic, so the result is the same rows a
-// fresh insert would write.
-//
-// A change to an indexed conversation column (project, started_at) still
-// replaces the whole conversation: DuckDB rejects updating indexed columns of
-// a row other rows reference.
-func (s *Store) Ingest(ctx context.Context, source string, conv *model.Conversation, mtime *float64) (Action, error) {
+// rewrites only the rows after the first difference, so an active session
+// doesn't rewrite its whole history, search index included, on every sync.
+// Ids are deterministic, so the result is the same rows a fresh insert would
+// write. Redactions are applied before anything is compared or written.
+func (s *Store) Ingest(ctx context.Context, source string, conv *model.Conversation, mtime *float64) (action Action, err error) {
 	hash, err := contentHash(conv)
 	if err != nil {
 		return Unchanged, err
 	}
-
-	var existingID, storedHash, storedProject sql.NullString
-	var storedStarted sql.NullTime
-	err = s.conn.QueryRowContext(ctx, `
-		SELECT id, content_hash, project, started_at FROM conversations
-		WHERE source_id = ? AND source_native_id = ?`, source, conv.SourceNativeID).
-		Scan(&existingID, &storedHash, &storedProject, &storedStarted)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return Unchanged, fmt.Errorf("look up %s: %w", conv.SourceNativeID, err)
-	}
-
-	rows, err := buildRows(conversationID(source, conv.SourceNativeID), conv)
+	err = s.Atomic(ctx, func() error {
+		action, err = s.ingest(ctx, source, conv, hash, mtime)
+		return err
+	})
 	if err != nil {
-		return Unchanged, fmt.Errorf("store %s: %w", conv.SourceNativeID, err)
-	}
-
-	action := Inserted
-	if existingID.Valid {
-		if storedHash.String == hash {
-			_, err := s.conn.ExecContext(ctx,
-				`UPDATE conversations SET source_file_mtime = ?, raw_path = ? WHERE id = ?`,
-				mtime, conv.RawPath, existingID.String)
-			if err != nil {
-				return Unchanged, fmt.Errorf("refresh %s: %w", conv.SourceNativeID, err)
-			}
-			return Unchanged, nil
-		}
-		if sameString(storedProject, conv.Project) && sameTime(storedStarted, conv.StartedAt) {
-			if err := s.updateConversation(ctx, source, conv, rows, hash, mtime); err != nil {
-				return Unchanged, err
-			}
-			return Appended, nil
-		}
-		if err := s.deleteConversation(ctx, source, conv.SourceNativeID, existingID.String); err != nil {
-			return Unchanged, err
-		}
-		action = Replaced
-	}
-
-	if err := s.insertConversation(ctx, source, conv, rows, hash, mtime); err != nil {
 		return Unchanged, fmt.Errorf("store %s: %w", conv.SourceNativeID, err)
 	}
 	return action, nil
 }
 
-// updateConversation brings a stored conversation up to date in place: it
-// keeps the leading messages and raw events that are stored exactly as rows
-// would store them, deletes the stored rows after them, and appends the rest.
-//
-// The deletes run first, each in its own transaction (see
-// deleteConversation), after clearing the stored hash, so an interrupted
-// update is redone by the next ingest. Appending and updating the
-// conversation row then commit together.
-func (s *Store) updateConversation(ctx context.Context, source string, conv *model.Conversation, rows *convRows, hash string, mtime *float64) (err error) {
-	keepMsgs, storedMsgs, err := s.storedMessagePrefix(ctx, rows)
+func (s *Store) ingest(ctx context.Context, source string, conv *model.Conversation, hash string, mtime *float64) (Action, error) {
+	var existingID, storedHash sql.NullString
+	err := s.conn.QueryRowContext(ctx, `
+		SELECT id, content_hash FROM conversations
+		WHERE source_id = ? AND source_native_id = ?`, source, conv.SourceNativeID).
+		Scan(&existingID, &storedHash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return Unchanged, fmt.Errorf("look up: %w", err)
+	}
+	if existingID.Valid && storedHash.String == hash {
+		_, err := s.Exec(ctx, `UPDATE conversations SET source_file_mtime = ?, raw_path = ? WHERE id = ?`,
+			mtime, conv.RawPath, existingID.String)
+		return Unchanged, err
+	}
+
+	rows, redacted, err := s.buildRows(ctx, conversationID(source, conv.SourceNativeID), conv)
 	if err != nil {
-		return fmt.Errorf("compare %s: %w", conv.SourceNativeID, err)
+		return Unchanged, err
 	}
-	keepEvents, storedEvents := 0, 0
-	if s.RawEvents {
-		keepEvents, storedEvents, err = s.storedEventPrefix(ctx, source, conv, rows)
-		if err != nil {
-			return fmt.Errorf("compare %s: %w", conv.SourceNativeID, err)
-		}
-	} else if err := s.dropRawEvents(ctx, source, conv.SourceNativeID); err != nil {
-		return err
-	}
-	fromEvent := keepEvents
-	if !s.RawEvents {
-		fromEvent = len(conv.RawEvents)
-	}
-
-	if keepMsgs < storedMsgs || keepEvents < storedEvents {
-		const tail = `message_id IN (SELECT id FROM messages WHERE conversation_id = ? AND sequence_index >= ?)`
-		steps := []struct {
-			sql  string
-			args []any
-		}{
-			{`UPDATE conversations SET source_file_mtime = NULL, content_hash = NULL WHERE id = ?`, []any{rows.convID}},
-			{`DELETE FROM message_embeddings WHERE ` + tail, []any{rows.convID, keepMsgs}},
-			{`DELETE FROM attachments WHERE ` + tail, []any{rows.convID, keepMsgs}},
-			{`DELETE FROM content_blocks WHERE ` + tail, []any{rows.convID, keepMsgs}},
-			{`DELETE FROM messages WHERE conversation_id = ? AND sequence_index >= ?`, []any{rows.convID, keepMsgs}},
-			{`DELETE FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ? AND line_number >= ?`,
-				[]any{source, conv.SourceNativeID, keepEvents}},
-		}
-		for _, step := range steps {
-			if _, err := s.conn.ExecContext(ctx, step.sql, step.args...); err != nil {
-				return fmt.Errorf("remove changed rows of %s: %w", conv.SourceNativeID, err)
-			}
-		}
-	}
-
 	metadata, err := json.Marshal(nonNil(conv.Metadata))
 	if err != nil {
-		return fmt.Errorf("encode metadata: %w", err)
+		return Unchanged, fmt.Errorf("encode metadata: %w", err)
 	}
-	if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_, _ = s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+
+	action, keep, keepEvents := Inserted, 0, 0
+	if existingID.Valid {
+		action = Updated
+		if keep, keepEvents, err = s.removeChanged(ctx, source, conv, rows); err != nil {
+			return Unchanged, err
 		}
-	}()
-	err = s.conn.Raw(func(dc any) error {
-		return appendRows(dc.(driver.Conn), source, conv, rows, keepMsgs, fromEvent)
-	})
-	if err != nil {
-		return fmt.Errorf("store %s: %w", conv.SourceNativeID, err)
-	}
-	if err = s.addFTSPending(ctx, countTextBlocks(rows, keepMsgs)); err != nil {
-		return fmt.Errorf("track search index for %s: %w", conv.SourceNativeID, err)
-	}
-	// Only unindexed columns: Ingest replaces the conversation when an
-	// indexed one changed.
-	if _, err = s.conn.ExecContext(ctx, `
-		UPDATE conversations SET
-			title = ?, ended_at = ?, message_count = ?, content_hash = ?,
-			raw_path = ?, metadata = ?::JSON, source_file_mtime = ?
-		WHERE id = ?`,
-		conv.Title, utc(conv.EndedAt), len(conv.Messages), hash,
-		conv.RawPath, string(metadata), mtime, rows.convID); err != nil {
-		return fmt.Errorf("update %s: %w", conv.SourceNativeID, err)
-	}
-	_, err = s.conn.ExecContext(ctx, "COMMIT")
-	return err
-}
-
-func (s *Store) insertConversation(ctx context.Context, source string, conv *model.Conversation, rows *convRows, hash string, mtime *float64) (err error) {
-	metadata, err := json.Marshal(nonNil(conv.Metadata))
-	if err != nil {
-		return fmt.Errorf("encode metadata: %w", err)
-	}
-
-	if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_, _ = s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		if _, err := s.Exec(ctx, `
+			UPDATE conversations SET
+				title = ?, project = ?, started_at = ?, ended_at = ?, message_count = ?,
+				content_hash = ?, raw_path = ?, metadata = ?, source_file_mtime = ?
+			WHERE id = ?`,
+			rows.title, conv.Project, TimeOf(conv.StartedAt), TimeOf(conv.EndedAt), len(conv.Messages),
+			hash, conv.RawPath, string(metadata), mtime, rows.convID); err != nil {
+			return Unchanged, fmt.Errorf("update conversation: %w", err)
 		}
-	}()
-
-	if _, err = s.conn.ExecContext(ctx, `
+	} else if _, err := s.Exec(ctx, `
 		INSERT INTO conversations (
 			id, source_id, source_native_id, title, project, started_at, ended_at,
-			message_count, content_hash, raw_path, metadata, source_file_mtime
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::JSON, ?)`,
-		rows.convID, source, conv.SourceNativeID, conv.Title, conv.Project,
-		utc(conv.StartedAt), utc(conv.EndedAt), len(conv.Messages), hash,
-		conv.RawPath, string(metadata), mtime); err != nil {
-		return err
+			message_count, content_hash, raw_path, metadata, ingested_at, source_file_mtime
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		rows.convID, source, conv.SourceNativeID, rows.title, conv.Project,
+		TimeOf(conv.StartedAt), TimeOf(conv.EndedAt), len(conv.Messages), hash,
+		conv.RawPath, string(metadata), Now(), mtime); err != nil {
+		return Unchanged, fmt.Errorf("insert conversation: %w", err)
 	}
 
-	fromEvent := 0
-	if !s.RawEvents {
-		fromEvent = len(conv.RawEvents)
+	if err := s.insertRows(ctx, source, conv, rows, keep, keepEvents); err != nil {
+		return Unchanged, err
 	}
-	err = s.conn.Raw(func(dc any) error {
-		return appendRows(dc.(driver.Conn), source, conv, rows, 0, fromEvent)
-	})
-	if err != nil {
-		return err
-	}
-	if err = s.addFTSPending(ctx, countTextBlocks(rows, 0)); err != nil {
-		return fmt.Errorf("track search index: %w", err)
-	}
-	_, err = s.conn.ExecContext(ctx, "COMMIT")
-	return err
+	s.Redacted += redacted
+	return action, nil
 }
 
-// convRows are the message and content block rows of a conversation, as they
-// are stored. Comparing them with stored rows decides what an update keeps.
+// convRows are the rows of a conversation as they are stored. Comparing them
+// with stored rows decides what an update keeps.
 type convRows struct {
 	convID   string
+	title    sql.NullString
 	messages []messageRow
+	events   []string // nil unless the store writes raw events
 }
 
 type messageRow struct {
@@ -245,7 +133,7 @@ type messageRow struct {
 	parent    sql.NullString
 	role      string
 	model     sql.NullString
-	createdAt *time.Time // UTC, at DuckDB's precision
+	createdAt sql.NullString // in the stored form
 	metadata  sql.NullString
 	blocks    []blockRow
 }
@@ -256,7 +144,9 @@ type blockRow struct {
 	toolUseID, payload sql.NullString
 }
 
-func buildRows(convID string, conv *model.Conversation) (*convRows, error) {
+// buildRows lays out the rows of conv, with the archive redactions applied,
+// and counts the values they changed.
+func (s *Store) buildRows(ctx context.Context, convID string, conv *model.Conversation) (*convRows, int, error) {
 	nativeIDs := make([]*string, len(conv.Messages))
 	for i, m := range conv.Messages {
 		nativeIDs[i] = m.SourceNativeID
@@ -272,7 +162,30 @@ func buildRows(convID string, conv *model.Conversation) (*convRows, error) {
 		}
 	}
 
-	r := &convRows{convID: convID, messages: make([]messageRow, len(conv.Messages))}
+	redact, err := s.redactor(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	redacted := 0
+	overlay := func(kind, id string, v *sql.NullString) error {
+		if redact == nil || !v.Valid {
+			return nil
+		}
+		out, err := redact(kind, id, v.String)
+		if err != nil {
+			return err
+		}
+		if out != v.String {
+			v.String = out
+			redacted++
+		}
+		return nil
+	}
+
+	r := &convRows{convID: convID, title: nullString(conv.Title), messages: make([]messageRow, len(conv.Messages))}
+	if err := overlay(TargetConversationTitle, convID, &r.title); err != nil {
+		return nil, 0, err
+	}
 	for i, m := range conv.Messages {
 		row := &r.messages[i]
 		row.id = ids[i]
@@ -284,99 +197,86 @@ func buildRows(convID string, conv *model.Conversation) (*convRows, error) {
 		}
 		row.role = string(m.Role)
 		row.model = nullString(m.Model)
-		if m.CreatedAt != nil {
-			t := m.CreatedAt.UTC().Truncate(time.Microsecond)
-			row.createdAt = &t
+		if t := TimeOf(m.CreatedAt); t.Valid {
+			row.createdAt = sql.NullString{String: t.String(), Valid: true}
 		}
 		var err error
 		if row.metadata, err = jsonText(m.Metadata, true); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		row.blocks = make([]blockRow, len(m.Blocks))
 		for j, b := range m.Blocks {
 			payload, err := jsonText(b.Payload, false)
 			if err != nil {
-				return nil, err
+				return nil, 0, err
 			}
-			row.blocks[j] = blockRow{
+			br := &row.blocks[j]
+			*br = blockRow{
 				id: blockID(ids[i], j), typ: string(b.Type),
 				text: nullString(b.Text), toolName: nullString(b.ToolName),
 				toolUseID: nullString(b.ToolUseID), payload: payload,
 			}
+			if err := overlay(TargetBlockText, br.id, &br.text); err != nil {
+				return nil, 0, err
+			}
+			if err := overlay(TargetBlockPayload, br.id, &br.payload); err != nil {
+				return nil, 0, err
+			}
 		}
 	}
-	return r, nil
-}
-
-// appendRows bulk-loads messages from index fromMsg on (with their content
-// blocks) and raw events from line fromEvent on, with DuckDB appenders, which
-// is far faster than one INSERT per row.
-func appendRows(dc driver.Conn, source string, conv *model.Conversation, rows *convRows, fromMsg, fromEvent int) error {
-	messages, err := duckdb.NewAppenderFromConn(dc, "", "messages")
-	if err != nil {
-		return err
+	if !s.RawEvents {
+		return r, redacted, nil
 	}
-	blocks, err := duckdb.NewAppenderFromConn(dc, "", "content_blocks")
-	if err != nil {
-		_ = messages.Close()
-		return err
-	}
-	if err := appendMessages(messages, blocks, rows, fromMsg); err != nil {
-		// Closing flushes into the transaction, which the caller rolls back.
-		_ = messages.Close()
-		_ = blocks.Close()
-		return err
-	}
-	// Messages must be flushed before their blocks, which reference them.
-	if err := messages.Close(); err != nil {
-		_ = blocks.Close()
-		return fmt.Errorf("flush messages: %w", err)
-	}
-	if err := blocks.Close(); err != nil {
-		return fmt.Errorf("flush content blocks: %w", err)
-	}
-	if fromEvent >= len(conv.RawEvents) {
-		return nil
-	}
-
-	events, err := duckdb.NewAppenderFromConn(dc, "", "raw_events")
-	if err != nil {
-		return err
-	}
-	now := time.Now().UTC()
-	for line := fromEvent; line < len(conv.RawEvents); line++ {
-		if err := events.AppendRow(rawEventID(rows.convID, line), source, conv.SourceNativeID,
-			conv.RawPath, int32(line), conv.RawEvents[line], now); err != nil {
-			_ = events.Close()
-			return fmt.Errorf("append raw event %d: %w", line, err)
+	r.events = make([]string, len(conv.RawEvents))
+	for line, raw := range conv.RawEvents {
+		// Stored compacted, as json.Marshal renders it.
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil, 0, fmt.Errorf("encode raw event %d: %w", line, err)
 		}
+		v := sql.NullString{String: string(b), Valid: true}
+		if err := overlay(TargetRawEventPayload, rawEventID(convID, line), &v); err != nil {
+			return nil, 0, err
+		}
+		r.events[line] = v.String
 	}
-	if err := events.Close(); err != nil {
-		return fmt.Errorf("flush raw events: %w", err)
-	}
-	return nil
+	return r, redacted, nil
 }
 
-func appendMessages(messages, blocks *duckdb.Appender, rows *convRows, from int) error {
-	for i := from; i < len(rows.messages); i++ {
+// insertRows writes the messages from index fromMsg on, with their content
+// blocks, and the raw events from line fromEvent on.
+func (s *Store) insertRows(ctx context.Context, source string, conv *model.Conversation, rows *convRows, fromMsg, fromEvent int) error {
+	for i := fromMsg; i < len(rows.messages); i++ {
 		m := &rows.messages[i]
-		if err := messages.AppendRow(m.id, rows.convID, value(m.nativeID), value(m.parent), m.role,
-			value(m.model), timeValue(m.createdAt), int32(i), jsonColumn(m.metadata)); err != nil {
-			return fmt.Errorf("append message %d: %w", i, err)
+		if _, err := s.Exec(ctx, `
+			INSERT INTO messages (id, conversation_id, source_native_id, parent_message_id, role, model, created_at, sequence_index, metadata)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			m.id, rows.convID, m.nativeID, m.parent, m.role, m.model, m.createdAt, i, m.metadata); err != nil {
+			return fmt.Errorf("insert message %d: %w", i, err)
 		}
 		for j, b := range m.blocks {
-			if err := blocks.AppendRow(b.id, m.id, int32(j), b.typ, value(b.text), value(b.toolName),
-				value(b.toolUseID), jsonColumn(b.payload)); err != nil {
-				return fmt.Errorf("append block %d of message %d: %w", j, i, err)
+			if _, err := s.Exec(ctx, `
+				INSERT INTO content_blocks (id, message_id, block_index, type, text, tool_name, tool_use_id, payload)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				b.id, m.id, j, b.typ, b.text, b.toolName, b.toolUseID, b.payload); err != nil {
+				return fmt.Errorf("insert block %d of message %d: %w", j, i, err)
 			}
+		}
+	}
+	now := Now()
+	for line := fromEvent; line < len(rows.events); line++ {
+		if _, err := s.Exec(ctx, `
+			INSERT INTO raw_events (id, source_id, source_native_conversation_id, raw_path, line_number, payload, ingested_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			rawEventID(rows.convID, line), source, conv.SourceNativeID, conv.RawPath, line, rows.events[line], now); err != nil {
+			return fmt.Errorf("insert raw event %d: %w", line, err)
 		}
 	}
 	return nil
 }
 
 // jsonText encodes a JSON column value. An empty map is NULL unless keepEmpty
-// is set (Python stores empty metadata as {} but empty block payloads as
-// NULL).
+// is set (empty metadata is stored as {} but empty block payloads as NULL).
 func jsonText(m map[string]any, keepEmpty bool) (sql.NullString, error) {
 	if len(m) == 0 {
 		if !keepEmpty {
@@ -391,15 +291,6 @@ func jsonText(m map[string]any, keepEmpty bool) (sql.NullString, error) {
 	return sql.NullString{String: string(b), Valid: true}, nil
 }
 
-// jsonColumn is a JSON column value as raw JSON, which the appender stores
-// verbatim.
-func jsonColumn(s sql.NullString) any {
-	if !s.Valid {
-		return nil
-	}
-	return json.RawMessage(s.String)
-}
-
 func nonNil(m map[string]any) map[string]any {
 	if m == nil {
 		return map[string]any{}
@@ -412,38 +303,4 @@ func nullString(p *string) sql.NullString {
 		return sql.NullString{}
 	}
 	return sql.NullString{String: *p, Valid: true}
-}
-
-// value is a nullable column value for an appender.
-func value(s sql.NullString) any {
-	if !s.Valid {
-		return nil
-	}
-	return s.String
-}
-
-func timeValue(t *time.Time) any {
-	if t == nil {
-		return nil
-	}
-	return *t
-}
-
-// utc normalizes to UTC at microsecond precision, DuckDB's TIMESTAMPTZ resolution.
-func utc(t *time.Time) any {
-	if t == nil {
-		return nil
-	}
-	return t.UTC().Truncate(time.Microsecond)
-}
-
-func sameString(stored sql.NullString, p *string) bool {
-	return stored == nullString(p)
-}
-
-func sameTime(stored sql.NullTime, t *time.Time) bool {
-	if t == nil || !stored.Valid {
-		return t == nil && !stored.Valid
-	}
-	return stored.Time.Equal(t.UTC().Truncate(time.Microsecond))
 }

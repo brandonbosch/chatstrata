@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestParseAllowsInterspersedFlags(t *testing.T) {
@@ -17,11 +16,11 @@ func TestParseAllowsInterspersedFlags(t *testing.T) {
 	fs.SetOutput(io.Discard)
 	db := fs.String("db", "", "")
 	inc := fs.Bool("incremental", false, "")
-	pos, err := parse(fs, []string{"claude_code", "--db", "x.duckdb", "--incremental"})
+	pos, err := parse(fs, []string{"claude_code", "--db", "x.sqlite", "--incremental"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(pos, []string{"claude_code"}) || *db != "x.duckdb" || !*inc {
+	if !reflect.DeepEqual(pos, []string{"claude_code"}) || *db != "x.sqlite" || !*inc {
 		t.Errorf("got pos=%v db=%q inc=%v", pos, *db, *inc)
 	}
 
@@ -91,26 +90,11 @@ func TestFormatValueMatchesPython(t *testing.T) {
 		{int64(3), "3"},
 		{true, "True"},
 		{"text", "text"},
-		{time.Date(2026, 3, 14, 10, 0, 5, 0, time.UTC), "2026-03-14 10:00:05+00:00"},
-		{time.Date(2026, 3, 14, 10, 0, 5, 120_000_000, time.UTC), "2026-03-14 10:00:05.120000+00:00"},
 	}
-	t.Cleanup(func(l *time.Location) func() { return func() { time.Local = l } }(time.Local))
-	time.Local = time.UTC
 	for _, c := range cases {
 		if got := formatValue(c.in); got != c.want {
 			t.Errorf("formatValue(%#v) = %q, want %q", c.in, got, c.want)
 		}
-	}
-
-	// Timestamps are shown in the local zone, as Python's DuckDB client
-	// returns them.
-	denver, err := time.LoadLocation("America/Denver")
-	if err != nil {
-		t.Skip("no time zone database")
-	}
-	time.Local = denver
-	if got := formatValue(time.Date(2026, 3, 14, 10, 0, 5, 0, time.UTC)); got != "2026-03-14 04:00:05-06:00" {
-		t.Errorf("local time = %q", got)
 	}
 }
 
@@ -127,7 +111,7 @@ func TestSnippet(t *testing.T) {
 
 func TestQueryOnMissingArchive(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	db := filepath.Join(t.TempDir(), "missing.duckdb")
+	db := filepath.Join(t.TempDir(), "missing.sqlite")
 	code := Run(context.Background(), []string{"stats", "--db", db}, &stdout, &stderr)
 	if code != 0 || !strings.Contains(stdout.String(), "No archive at") {
 		t.Errorf("code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
@@ -136,7 +120,7 @@ func TestQueryOnMissingArchive(t *testing.T) {
 
 func TestUnknownSourceIsExplained(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := Run(context.Background(), []string{"ingest", "chatgpt", "--db", filepath.Join(t.TempDir(), "a.duckdb")}, &stdout, &stderr)
+	code := Run(context.Background(), []string{"ingest", "chatgpt", "--db", filepath.Join(t.TempDir(), "a.sqlite")}, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "Unknown source: chatgpt") {
 		t.Errorf("code=%d stderr=%q", code, stderr.String())
 	}

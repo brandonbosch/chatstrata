@@ -1,5 +1,5 @@
 -- Example chatstrata queries. Use as: chatstrata query "$(cat path/to/query.sql)"
--- or paste into a DuckDB shell connected to your chatstrata.duckdb file.
+-- The dialect is SQLite's; timestamps are UTC text.
 
 -- ============================================================
 -- 1. Activity over time
@@ -8,7 +8,7 @@
 -- Messages per month, by source
 SELECT
     s.id AS source,
-    date_trunc('month', m.created_at) AS month,
+    strftime('%Y-%m', m.created_at) AS month,
     COUNT(*) AS messages
 FROM messages m
 JOIN conversations c ON c.id = m.conversation_id
@@ -69,7 +69,7 @@ ORDER BY calls DESC;
 
 -- Rough proxy for "how have I been prompting"
 SELECT
-    date_trunc('week', m.created_at) AS week,
+    date(m.created_at, 'weekday 0', '-6 days') AS week,
     AVG(length(cb.text) - length(replace(cb.text, ' ', ''))) AS avg_word_count
 FROM content_blocks cb
 JOIN messages m ON m.id = cb.message_id
@@ -94,7 +94,7 @@ WHERE EXISTS (
     SELECT 1 FROM messages m
     JOIN content_blocks cb ON cb.message_id = m.id
     WHERE m.conversation_id = c.id
-      AND cb.text ILIKE '%grandma%'  -- replace with your keyword
+      AND cb.text LIKE '%grandma%'  -- replace with your keyword
 )
 ORDER BY c.started_at DESC
 LIMIT 20;
@@ -114,7 +114,7 @@ ORDER BY messages DESC;
 -- ============================================================
 
 SELECT
-    date_trunc('month', m.created_at) AS month,
+    strftime('%Y-%m', m.created_at) AS month,
     SUM(CASE WHEN cb.type = 'thinking' THEN 1 ELSE 0 END) AS thinking_blocks,
     COUNT(DISTINCT m.id) AS assistant_messages,
     ROUND(

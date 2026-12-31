@@ -3,11 +3,11 @@ package project
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/label"
 	"github.com/brandonbosch/chatstrata/v2/internal/obslog"
@@ -26,11 +26,9 @@ type Stats struct {
 	Redacted int
 	// Labels counts classifier label rows replayed from chatstrata-go.labels/.
 	Labels int
-	// Reindexed is set when the full-text search index was rebuilt.
-	Reindexed bool
-	// FTSDeferred is set when a rebuild was due but deferred by the projector.
-	FTSDeferred bool
 }
+
+const progressEvery = 5 * time.Second
 
 // HasPending reports whether CatchUp has work: a segment in the log that hasn't
 // been indexed yet, or a conversation an earlier run indexed but didn't
@@ -77,6 +75,14 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 	if err != nil {
 		return stats, err
 	}
+	// Redact what is already stored before projecting more; Ingest redacts
+	// what it writes from the same records.
+	before := p.Store.Redacted
+	applied, err := redactions.Apply(ctx, p.Store, p.redactionsDir())
+	if err != nil {
+		return stats, fmt.Errorf("apply archive redactions: %w", err)
+	}
+	stats.Redacted = applied.Applied
 	indexed, err := p.Store.IndexedSegments(ctx)
 	if err != nil {
 		return stats, err
@@ -124,23 +130,24 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 	if err != nil {
 		return stats, fmt.Errorf("list pending conversations: %w", err)
 	}
-	finished := make([]obslog.Key, 0, len(affected))
-	for _, key := range affected {
+	reported := time.Now()
+	for i, key := range affected {
 		if err := ctx.Err(); err != nil {
 			return stats, err
 		}
-		if ownState {
-			if err := p.recomputeOwnState(ctx, key); err != nil {
-				return stats, err
-			}
+		if p.Progress != nil && time.Since(reported) >= progressEvery {
+			p.Progress(i, len(affected))
+			reported = time.Now()
 		}
-		outcome, err := p.Project(ctx, key)
+		outcome, err := p.projectPending(ctx, key, ownState)
+		if errors.Is(err, errOwnState) {
+			return stats, err
+		}
 		if err != nil {
 			stats.Failed++
 			_, _ = fmt.Fprintf(errs, "  ! failed to project %s %s: %s\n", key.Source, key.Locator, err)
 			continue
 		}
-		finished = append(finished, key)
 		switch outcome {
 		case Stored:
 			stats.Stored++
@@ -150,139 +157,41 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			stats.Unported++
 		}
 	}
+	stats.Redacted += p.Store.Redacted - before
 
-	// Replay the archive redaction overlay after projection, so rows rewritten
-	// by a re-ingest or a rebuild do not briefly expose their original text.
-	// Only the conversations projected above are read: replaying every record
-	// would read the whole archive on each cycle.
-	if p.Store != nil {
-		targets, err := p.redactionTargets(ctx, affected)
-		if err != nil {
-			return stats, fmt.Errorf("select archive redaction targets: %w", err)
-		}
-		applied, err := redactions.ApplyTargets(ctx, p.Store, p.redactionsDir(), targets)
-		if err != nil {
-			return stats, fmt.Errorf("apply archive redactions: %w", err)
-		}
-		stats.Redacted = applied.Applied
-		if ownState && stats.Redacted > 0 {
-			if err := p.Store.Checkpoint(ctx); err != nil {
-				return stats, fmt.Errorf("checkpoint after redactions: %w", err)
-			}
-		}
-
-		replayed, err := label.Replay(ctx, p.Store, p.labelsDir(), ownState)
-		if err != nil {
-			return stats, fmt.Errorf("replay classifier labels: %w", err)
-		}
-		stats.Labels = replayed.Applied
-		if ownState && stats.Labels > 0 {
-			if err := p.Store.Checkpoint(ctx); err != nil {
-				return stats, fmt.Errorf("checkpoint after labels: %w", err)
-			}
-		}
+	// Labels name rows that projection creates, so they replay after it.
+	replayed, err := label.Replay(ctx, p.Store, p.labelsDir(), ownState)
+	if err != nil {
+		return stats, fmt.Errorf("replay classifier labels: %w", err)
 	}
-
-	// Only now are these conversations done: clearing them before the overlay
-	// is replayed could leave original text visible after a crash.
-	if err := p.Store.ClearPendingProjections(ctx, finished); err != nil {
-		return stats, err
-	}
-
-	// Keep the search index in step. DuckDB rebuilds it whole, so it's
-	// rebuilt only when enough content is new (store.FTSNeedsRebuild);
-	// until then `search` finds the newest content by substring matching.
-	// Redaction changes existing text, so force a rebuild when it applied.
-	// Skipped when the FTS extension isn't installed, as search then
-	// substring-matches everything.
-	if (stats.Stored+stats.Removed+stats.Redacted > 0) && p.Store.LoadFTS(ctx) {
-		rebuild := stats.Redacted > 0
-		if !rebuild {
-			exists, indexed, pending, err := p.Store.FTSStatus(ctx)
-			if err != nil {
-				return stats, fmt.Errorf("check search index: %w", err)
-			}
-			rebuild = store.FTSNeedsRebuild(exists, indexed, pending)
-		}
-		if rebuild {
-			if p.DeferFTSRebuild {
-				stats.FTSDeferred = true
-			} else {
-				if err := p.Store.RebuildFTS(ctx); err != nil {
-					return stats, fmt.Errorf("update search index: %w", err)
-				}
-				stats.Reindexed = true
-			}
-		}
-	}
+	stats.Labels = replayed.Applied
 	return stats, nil
 }
 
-// redactionTargets lists the projection cells that belong to the conversations
-// in keys. ApplyTargets reads only these, so an overlay with hundreds of
-// thousands of records costs one conversation's rows per catch-up cycle.
-func (p *Projector) redactionTargets(ctx context.Context, keys []obslog.Key) (map[redactions.TargetRef]struct{}, error) {
-	out := make(map[redactions.TargetRef]struct{})
-	for _, key := range keys {
-		var convID string
-		err := p.Store.Conn().QueryRowContext(ctx,
-			`SELECT id FROM conversations WHERE source_id = ? AND source_native_id = ?`,
-			key.Source, key.Locator).Scan(&convID)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		out[redactions.TargetRef{Kind: redactions.TargetConversationTitle, ID: convID}] = struct{}{}
+var errOwnState = errors.New("recompute collector state")
 
-		if err := addBlockTargets(ctx, p.Store.Conn(), convID, out); err != nil {
-			return nil, err
-		}
-		if err := addEventTargets(ctx, p.Store.Conn(), key.Source, key.Locator, out); err != nil {
-			return nil, err
+// projectPending projects one pending conversation and clears its mark in the
+// same transaction.
+func (p *Projector) projectPending(ctx context.Context, key obslog.Key, ownState bool) (outcome Outcome, err error) {
+	if ownState {
+		if err := p.recomputeOwnState(ctx, key); err != nil {
+			return Unchanged, fmt.Errorf("%w of %s %s: %w", errOwnState, key.Source, key.Locator, err)
 		}
 	}
-	return out, nil
-}
-
-func addBlockTargets(ctx context.Context, conn *sql.Conn, convID string, out map[redactions.TargetRef]struct{}) error {
-	rows, err := conn.QueryContext(ctx, `
-		SELECT cb.id
-		FROM content_blocks cb
-		JOIN messages m ON m.id = cb.message_id
-		WHERE m.conversation_id = ?`, convID)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+	redacted := p.Store.Redacted
+	err = p.Store.Atomic(ctx, func() error {
+		if outcome, err = p.Project(ctx, key); err != nil {
 			return err
 		}
-		out[redactions.TargetRef{Kind: redactions.TargetBlockText, ID: id}] = struct{}{}
-		out[redactions.TargetRef{Kind: redactions.TargetBlockPayload, ID: id}] = struct{}{}
-	}
-	return rows.Err()
-}
-
-func addEventTargets(ctx context.Context, conn *sql.Conn, source, locator string, out map[redactions.TargetRef]struct{}) error {
-	rows, err := conn.QueryContext(ctx, `
-		SELECT id FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ?`,
-		source, locator)
+		return p.Store.ClearPendingProjections(ctx, []obslog.Key{key})
+	})
 	if err != nil {
-		return err
+		// Rolled back: nothing was redacted, and a source registered inside
+		// the transaction is gone.
+		p.Store.Redacted = redacted
+		p.registered = nil
 	}
-	defer func() { _ = rows.Close() }()
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return err
-		}
-		out[redactions.TargetRef{Kind: redactions.TargetRawEventPayload, ID: id}] = struct{}{}
-	}
-	return rows.Err()
+	return outcome, err
 }
 
 func (p *Projector) redactionsDir() string {

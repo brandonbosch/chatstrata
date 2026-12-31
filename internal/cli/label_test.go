@@ -30,7 +30,7 @@ func fakeCLIKey() string {
 func TestLabelCLIDryRunLiveRebuildAndClear(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	db := filepath.Join(t.TempDir(), "chatstrata-go.duckdb")
+	db := filepath.Join(t.TempDir(), "chatstrata-go.sqlite")
 
 	// Write a synthetic Claude Code session containing an email + secret + tool call.
 	projectsRoot := filepath.Join(root, "projects")

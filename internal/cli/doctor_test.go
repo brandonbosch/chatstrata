@@ -27,7 +27,7 @@ func TestDoctorChecksSources(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("HERMES_HOME", "")
-	db := filepath.Join(t.TempDir(), "archive.duckdb")
+	db := filepath.Join(t.TempDir(), "archive.sqlite")
 	projects := filepath.Join(home, ".claude", "projects")
 
 	write := func(rel string, content []byte) {

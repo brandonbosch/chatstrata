@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/brandonbosch/chatstrata/v2/internal/store"
 	"log"
 	"net/http/httptest"
 	"os"
@@ -21,7 +22,7 @@ import (
 // attempts had happened that long ago.
 func backdate(t *testing.T, db string, by time.Duration) {
 	t.Helper()
-	root := logDir(db)
+	root := store.LogDir(db)
 	st, err := devsync.LoadStatus(root)
 	if err != nil {
 		t.Fatal(err)

@@ -82,7 +82,7 @@ func SelectTargets(ctx context.Context, s *store.Store, pack *Pack, gate *redact
 
 	cols, err := probeColumns(ctx, s, pack.TargetSQL)
 	if err != nil {
-		return nil, fmt.Errorf("validate target_sql for %q: %w", pack.Name, err)
+		return nil, fmt.Errorf("validate target_sql for %q (it runs as SQLite SQL): %w", pack.Name, err)
 	}
 	if !cols["target_id"] || !cols["source_id"] || !cols["created_at"] {
 		return nil, fmt.Errorf("pack %q target_sql must return target_id, source_id, and created_at", pack.Name)
@@ -115,11 +115,11 @@ func SelectTargets(ctx context.Context, s *store.Store, pack *Pack, gate *redact
 	}
 	if filters.Since != nil {
 		clauses = append(clauses, "t.created_at >= ?")
-		params = append(params, filters.Since.UTC())
+		params = append(params, store.TimeOf(filters.Since))
 	}
 	if filters.Until != nil {
 		clauses = append(clauses, "t.created_at < ?")
-		params = append(params, filters.Until.UTC())
+		params = append(params, store.TimeOf(filters.Until))
 	}
 	if filters.MinAge > 0 && pack.TargetKind == TargetConversation {
 		now := filters.Now
@@ -132,7 +132,7 @@ func SelectTargets(ctx context.Context, s *store.Store, pack *Pack, gate *redact
 			ageCol = "t.ended_at"
 		}
 		clauses = append(clauses, ageCol+" <= ?")
-		params = append(params, cutoff)
+		params = append(params, store.TimeOf(&cutoff))
 	}
 	if !filters.Force {
 		if pack.TargetKind == TargetConversation && cols["target_fingerprint"] {

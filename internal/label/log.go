@@ -202,6 +202,12 @@ func writeCompressedRun(runsDir string, header RunHeader, records []AnswerRecord
 // ReadRuns reads every finalized run file in lexical (creation) order. A
 // missing directory is an empty log.
 func ReadRuns(dir string) ([]Run, error) {
+	return readRunFiles(dir, nil)
+}
+
+// readRunFiles is ReadRuns without the runs in skip, which aren't decoded when
+// their file name is their id.
+func readRunFiles(dir string, skip map[string]bool) ([]Run, error) {
 	runsDir := filepath.Join(dir, "runs")
 	entries, err := os.ReadDir(runsDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -219,9 +225,15 @@ func ReadRuns(dir string) ([]Run, error) {
 	sort.Strings(paths)
 	runs := make([]Run, 0, len(paths))
 	for _, p := range paths {
+		if skip[strings.TrimSuffix(filepath.Base(p), ".jsonl.zst")] {
+			continue
+		}
 		run, err := readRun(p)
 		if err != nil {
 			return nil, fmt.Errorf("read %s: %w", p, err)
+		}
+		if skip[run.Header.RunID] {
+			continue
 		}
 		runs = append(runs, run)
 	}

@@ -31,7 +31,7 @@ msg_text AS (
         c.project,
         c.raw_path,
         c.message_count AS conv_message_count,
-        string_agg(cb.text, chr(10) ORDER BY cb.block_index) AS text
+        string_agg(cb.text, char(10) ORDER BY cb.block_index) AS text
     FROM messages m
     JOIN conversations c ON c.id = m.conversation_id
     JOIN screened_convs sc ON sc.conversation_id = c.id
@@ -42,20 +42,31 @@ msg_text AS (
     GROUP BY m.id, m.conversation_id, m.role, m.sequence_index, m.created_at,
              c.source_id, c.project, c.raw_path, c.message_count
 ),
-ordered AS (
+numbered AS MATERIALIZED (
+    -- assistant_turn counts the assistant messages up to and including this one.
     SELECT
         *,
-        row_number() OVER (
-            PARTITION BY conversation_id, role ORDER BY sequence_index
-        ) AS user_turn_number,
-        last_value(CASE WHEN role = 'assistant' THEN text END IGNORE NULLS) OVER (
+        count(*) FILTER (WHERE role = 'assistant') OVER (
             PARTITION BY conversation_id ORDER BY sequence_index
-            ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-        ) AS previous_assistant,
-        lead(sequence_index) OVER (
-            PARTITION BY conversation_id, role ORDER BY sequence_index
-        ) AS next_user_seq
+        ) AS assistant_turn
     FROM msg_text
+),
+ordered AS (
+    SELECT
+        n.*,
+        row_number() OVER (
+            PARTITION BY n.conversation_id, n.role ORDER BY n.sequence_index
+        ) AS user_turn_number,
+        a.text AS previous_assistant,
+        lead(n.sequence_index) OVER (
+            PARTITION BY n.conversation_id, n.role ORDER BY n.sequence_index
+        ) AS next_user_seq
+    FROM numbered n
+    LEFT JOIN numbered a
+      ON n.role = 'user'
+     AND a.role = 'assistant'
+     AND a.conversation_id = n.conversation_id
+     AND a.assistant_turn = n.assistant_turn
 ),
 following_tools AS (
     SELECT

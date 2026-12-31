@@ -81,7 +81,7 @@ func TestDaemonRunsCyclesInChildProcesses(t *testing.T) {
 	if err := os.WriteFile(path, transcript(t, sample, 0), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	db := filepath.Join(t.TempDir(), "a db.duckdb")
+	db := filepath.Join(t.TempDir(), "a db.sqlite")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	var out syncBuffer
@@ -94,7 +94,7 @@ func TestDaemonRunsCyclesInChildProcesses(t *testing.T) {
 	if code := <-done; code != 0 {
 		t.Errorf("interrupted daemon exited %d", code)
 	}
-	for _, want := range []string{"every 1h0m0s", "claude_code: logged 1 changed", "/ 488.2 MiB"} {
+	for _, want := range []string{"every 1h0m0s", "claude_code: logged 1 changed", "debug: project"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("daemon output missing %q:\n%s", want, out.String())
 		}

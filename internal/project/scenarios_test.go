@@ -135,7 +135,7 @@ func orderedEvents(t *testing.T, raw json.RawMessage) ([]string, map[string][]by
 func runScenario(t *testing.T, sc scenario, deliveryOrder []int, fileOrder []string, lines map[string][]byte) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	s, err := store.Open(ctx, filepath.Join(dir, "archive.duckdb"))
+	s, err := store.Open(ctx, filepath.Join(dir, "archive.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func messagesOf(t *testing.T, db *sql.Conn, source, locator string) ([]string, m
 func checkDivergences(t *testing.T, db *sql.Conn, want []expectedDivergence) {
 	t.Helper()
 	rows, err := db.QueryContext(context.Background(), `
-		SELECT c.source_id, c.source_native_id, d.fork_after, d.branch_message, d.devices::VARCHAR
+		SELECT c.source_id, c.source_native_id, d.fork_after, d.branch_message, d.devices
 		FROM divergences d JOIN conversations c ON c.id = d.conversation_id
 		ORDER BY 1, 2, 4`)
 	if err != nil {

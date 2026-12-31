@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,7 +16,7 @@ func connectMCP(t *testing.T, db string) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	server := newMCPServer(archiveReader{dbPath: db, wait: time.Second})
+	server := newMCPServer(archiveReader{dbPath: db})
 	ss, err := server.Connect(ctx, serverT, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -81,7 +80,7 @@ func TestMCPServer(t *testing.T) {
 	for sql, want := range map[string]string{
 		"DELETE FROM conversations":   "DELETE queries are not allowed",
 		"SELECT 1; SELECT 2":          "multi-statement",
-		"SELECT * FROM no_such_table": "DuckDB error:",
+		"SELECT * FROM no_such_table": "SQLite error:",
 	} {
 		res.Error = ""
 		if err := json.Unmarshal([]byte(callText(t, cs, "query", map[string]any{"sql": sql})), &res); err != nil {
@@ -105,7 +104,7 @@ func TestMCPServer(t *testing.T) {
 }
 
 func TestMCPServerWithoutArchive(t *testing.T) {
-	cs := connectMCP(t, filepath.Join(t.TempDir(), "missing.duckdb"))
+	cs := connectMCP(t, filepath.Join(t.TempDir(), "missing.sqlite"))
 	out := callText(t, cs, "query", map[string]any{"sql": "SELECT 1"})
 	if !strings.Contains(out, "run `chatstrata ingest <source>` first") {
 		t.Errorf("missing archive: %s", out)
@@ -113,8 +112,8 @@ func TestMCPServerWithoutArchive(t *testing.T) {
 }
 
 func TestMCPConfig(t *testing.T) {
-	out := run(t, "mcp", "config", "claude-code", "--command", "/opt/chatstrata", "--db", "/data/my archive.duckdb", "--scope", "project")
-	want := "claude mcp add --transport stdio --scope project --env 'CHATSTRATA_GO_DB=/data/my archive.duckdb' chatstrata -- /opt/chatstrata serve\n"
+	out := run(t, "mcp", "config", "claude-code", "--command", "/opt/chatstrata", "--db", "/data/my archive.sqlite", "--scope", "project")
+	want := "claude mcp add --transport stdio --scope project --env 'CHATSTRATA_GO_DB=/data/my archive.sqlite' chatstrata -- /opt/chatstrata serve\n"
 	if out != want {
 		t.Errorf("claude-code:\n%s\nwant:\n%s", out, want)
 	}

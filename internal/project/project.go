@@ -31,11 +31,9 @@ type Projector struct {
 	RedactionsDir string
 	// LabelsDir overrides the label sidecar path derived from Store.Path.
 	LabelsDir string
-	// DeferFTSRebuild leaves an out-of-date search index in place instead of
-	// rebuilding it during CatchUp. The daemon sets it because a full rebuild
-	// can exceed the daemon's DuckDB memory cap; `chatstrata reindex` does it
-	// in its own process. Search still covers pending blocks by substring.
-	DeferFTSRebuild bool
+	// Progress, if set, is told now and then how many of the pending
+	// conversations are projected.
+	Progress func(done, total int)
 
 	registered map[string]bool
 }

@@ -102,7 +102,7 @@ func TestCatchUpResumesAfterInterruption(t *testing.T) {
 	wantRetry(t, p, 2, 2)
 }
 
-// A conversation projected before its redactions are replayed isn't finished.
+// Nothing is projected when the redaction overlay can't be read.
 func TestCatchUpKeepsPendingUntilOverlayApplied(t *testing.T) {
 	p := retryProjector(t)
 	notADir := filepath.Join(t.TempDir(), "redactions")
@@ -114,5 +114,5 @@ func TestCatchUpKeepsPendingUntilOverlayApplied(t *testing.T) {
 		t.Fatal("catch-up succeeded without its redaction overlay")
 	}
 	p.RedactionsDir = ""
-	wantRetry(t, p, 2, 0)
+	wantRetry(t, p, 0, 2)
 }

@@ -26,7 +26,7 @@ func TestScanApplyJSONEscapes(t *testing.T) {
 		  VALUES ('conv1', 'claude_code', 'native1', NULL, 'proj', 1)`, nil},
 		{`INSERT INTO messages (id, conversation_id, role, sequence_index) VALUES ('msg1', 'conv1', 'user', 0)`, nil},
 		{`INSERT INTO content_blocks (id, message_id, block_index, type, text, payload)
-		  VALUES ('block1', 'msg1', 0, 'text', NULL, ?::JSON)`, []any{payload}},
+		  VALUES ('block1', 'msg1', 0, 'text', NULL, ?)`, []any{payload}},
 	}
 	for _, stmt := range stmts {
 		if _, err := s.Conn().ExecContext(ctx, stmt.q, stmt.args...); err != nil {
@@ -56,7 +56,7 @@ func TestScanApplyJSONEscapes(t *testing.T) {
 	}
 
 	var got string
-	if err := s.Conn().QueryRowContext(ctx, `SELECT payload::VARCHAR FROM content_blocks WHERE id='block1'`).Scan(&got); err != nil {
+	if err := s.Conn().QueryRowContext(ctx, `SELECT payload FROM content_blocks WHERE id='block1'`).Scan(&got); err != nil {
 		t.Fatal(err)
 	}
 	if !json.Valid([]byte(got)) {

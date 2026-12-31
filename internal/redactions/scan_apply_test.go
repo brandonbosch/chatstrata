@@ -14,7 +14,7 @@ import (
 
 func openTestStore(t *testing.T) *store.Store {
 	t.Helper()
-	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.duckdb"))
+	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "test.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,10 +34,10 @@ func seedRedactionRows(t *testing.T, s *store.Store) {
 		  VALUES ('conv1', 'claude_code', 'native1', 'mail alice@example.com', 'proj', 1)`, nil},
 		{`INSERT INTO messages (id, conversation_id, role, sequence_index) VALUES ('msg1', 'conv1', 'user', 0)`, nil},
 		{`INSERT INTO content_blocks (id, message_id, block_index, type, text, payload)
-		  VALUES ('block1', 'msg1', 0, 'text', 'contact alice@example.com password = "hunter2" from 10.1.2.3', ?::JSON)`,
+		  VALUES ('block1', 'msg1', 0, 'text', 'contact alice@example.com password = "hunter2" from 10.1.2.3', ?)`,
 			[]any{`{"note":"bob@example.com"}`}},
 		{`INSERT INTO raw_events (id, source_id, source_native_conversation_id, line_number, payload)
-		  VALUES ('raw1', 'claude_code', 'native1', 1, ?::JSON)`,
+		  VALUES ('raw1', 'claude_code', 'native1', 1, ?)`,
 			[]any{`{"text":"carol@example.com"}`}},
 	}
 	for _, stmt := range stmts {
@@ -98,12 +98,12 @@ func TestScanApplyOverlay(t *testing.T) {
 		}
 	}
 	check(`SELECT text FROM content_blocks WHERE id='block1'`, "[REDACTED:EMAIL]", "[REDACTED:IP]", "[REDACTED:PASSWORD_ASSIGNMENT]")
-	check(`SELECT payload::VARCHAR FROM content_blocks WHERE id='block1'`, "[REDACTED:EMAIL]")
-	check(`SELECT payload::VARCHAR FROM raw_events WHERE id='raw1'`, "[REDACTED:EMAIL]")
+	check(`SELECT payload FROM content_blocks WHERE id='block1'`, "[REDACTED:EMAIL]")
+	check(`SELECT payload FROM raw_events WHERE id='raw1'`, "[REDACTED:EMAIL]")
 	check(`SELECT title FROM conversations WHERE id='conv1'`, "[REDACTED:EMAIL]")
 
 	var payload string
-	if err := s.Conn().QueryRowContext(ctx, `SELECT payload::VARCHAR FROM content_blocks WHERE id='block1'`).Scan(&payload); err != nil {
+	if err := s.Conn().QueryRowContext(ctx, `SELECT payload FROM content_blocks WHERE id='block1'`).Scan(&payload); err != nil {
 		t.Fatal(err)
 	}
 	if !json.Valid([]byte(payload)) {
@@ -114,7 +114,7 @@ func TestScanApplyOverlay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Applied != 0 || again.Skipped == 0 {
+	if again.Applied != 0 || again.Runs != 1 {
 		t.Fatalf("second apply = %+v", again)
 	}
 	var runs, rows int

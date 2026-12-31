@@ -41,7 +41,7 @@ func newDevice(t *testing.T, files map[string][]byte) device {
 			t.Fatal(err)
 		}
 	}
-	return device{root: root, db: filepath.Join(dir, "archive.duckdb")}
+	return device{root: root, db: filepath.Join(dir, "archive.sqlite")}
 }
 
 func transcript(t *testing.T, rel string, lines int) []byte {
@@ -232,7 +232,7 @@ func TestDaemonRunsCollectAndSync(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		return homeDir, filepath.Join(homeDir, "archive.duckdb")
+		return homeDir, filepath.Join(homeDir, "archive.sqlite")
 	}
 	homeA, dbA := home(map[string][]byte{sample: transcript(t, sample, 0)})
 	homeB, dbB := home(map[string][]byte{noCwd: transcript(t, noCwd, 0)})
@@ -284,7 +284,7 @@ func TestDaemonReleasesArchiveWhileRelayWaits(t *testing.T) {
 	}))
 	defer srv.Close()
 	defer close(release)
-	db := filepath.Join(t.TempDir(), "archive.duckdb")
+	db := filepath.Join(t.TempDir(), "archive.sqlite")
 	run(t, "pair", "--relay", srv.URL, "--db", db)
 	done := make(chan error, 1)
 	go func() {
@@ -299,7 +299,7 @@ func TestDaemonReleasesArchiveWhileRelayWaits(t *testing.T) {
 		t.Fatal("daemon never reached relay")
 	}
 	// A separate read-only connection must be possible while the relay is
-	// blocked. On the old path DuckDB still had a read-write connection.
+	// blocked. Readers aren't blocked by the writer the daemon keeps open.
 	s, err := store.OpenReadOnly(ctx, db)
 	if err != nil {
 		t.Fatalf("relay wait blocks local analysis: %v", err)
@@ -312,7 +312,7 @@ func TestDaemonReleasesArchiveWhileRelayWaits(t *testing.T) {
 }
 
 // Content that arrives by sync is searchable straight away, without a
-// manual reindex, when the FTS extension is installed.
+// manual reindex.
 func TestSearchFindsSyncedContentWithoutReindex(t *testing.T) {
 	srv := httptest.NewServer((&relay.Server{Dir: t.TempDir()}).Handler())
 	defer srv.Close()
@@ -320,30 +320,15 @@ func TestSearchFindsSyncedContentWithoutReindex(t *testing.T) {
 	b := newDevice(t, map[string][]byte{noCwd: transcript(t, noCwd, 0)})
 
 	run(t, "ingest", "claude_code", "--path", b.root, "--db", b.db)
-	if !ftsAvailable(t, b.db) {
-		t.Skip("DuckDB FTS extension not installed (run `chatstrata reindex --install-fts` once)")
-	}
-	run(t, "reindex", "--db", b.db) // B has a search index before anything syncs
 
 	run(t, "ingest", "claude_code", "--path", a.root, "--db", a.db)
 	code := pairingCode(t, run(t, "pair", "--relay", srv.URL, "--db", a.db))
 	run(t, "sync", "--db", a.db)
 	run(t, "join", code, "--db", b.db)
 
-	// Found straight away: by the index, or by the substring matching that
-	// covers blocks the index doesn't hold yet.
+	// Found straight away: the index is kept current.
 	out := run(t, "search", "refactor", "--db", b.db)
 	if !strings.Contains(out, "Refactor the user auth module") {
 		t.Errorf("synced content not found without a reindex:\n%s", out)
 	}
-}
-
-func ftsAvailable(t *testing.T, db string) bool {
-	t.Helper()
-	s, err := store.OpenReadOnly(context.Background(), db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	return s.LoadFTS(context.Background())
 }

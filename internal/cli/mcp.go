@@ -20,7 +20,7 @@ import (
 // and the schema as the chatstrata://schema resource, plus a get_schema tool
 // for clients that don't read resources.
 
-const mcpInstructions = "You have access to a personal conversation archive stored in DuckDB. " +
+const mcpInstructions = "You have access to a personal conversation archive stored in SQLite. " +
 	"Use the `query` tool to run read-only SQL against it. " +
 	"Read the chatstrata://schema resource (or call `get_schema`) first to understand the tables, " +
 	"column types, row counts, and relationships."
@@ -41,19 +41,18 @@ Key tables:
   transcript; candidates only, not checked against a repository
 - divergences: conversations whose devices saw different continuations
 
-Full-text search (BM25):
-    WHERE fts_main_content_blocks.match_bm25(cb.id, 'search terms') IS NOT NULL
-    ORDER BY fts_main_content_blocks.match_bm25(cb.id, 'search terms') DESC
+Full-text search (FTS5, best matches first):
+    FROM search_index JOIN content_blocks cb ON cb.block_rowid = search_index.rowid
+    WHERE search_index MATCH 'search terms' ORDER BY rank
 
 Tips:
-- Use LEFT(cb.text, 500) to truncate long text content
+- Use substr(cb.text, 1, 500) to truncate long text content
 - tool_calls view is convenient for tool usage analysis
 - payload column is JSON -- use ->> for extraction
-- Only SELECT/WITH/DESCRIBE/SHOW and read-only metadata PRAGMAs are allowed
+- The SQL dialect is SQLite; only reading statements are allowed
+- Timestamps are UTC text: '2026-01-31 12:00:00.000000Z'
 - External file/network access and configuration changes are disabled
-- Results limited to 500 rows / 512 KB
-- The BM25 index is rebuilt once enough content is new, so the newest
-  blocks may be missing from it; ILIKE on cb.text always sees everything`
+- Results limited to 500 rows / 512 KB`
 
 const exampleQueries = `-- Recent conversations
 SELECT title, source_id, started_at, message_count
@@ -71,17 +70,18 @@ JOIN conversations c ON c.id = m.conversation_id
 WHERE cb.type = 'tool_use' AND cb.tool_name = 'Bash' AND c.source_id = 'claude_code'
 GROUP BY c.project, command ORDER BY times_run DESC LIMIT 30;
 
--- Full-text search (BM25) for a topic
-SELECT c.title, c.started_at, cb.text
-FROM content_blocks cb
+-- Full-text search for a topic
+SELECT c.title, c.started_at, substr(cb.text, 1, 500)
+FROM search_index
+JOIN content_blocks cb ON cb.block_rowid = search_index.rowid
 JOIN messages m ON m.id = cb.message_id
 JOIN conversations c ON c.id = m.conversation_id
-WHERE fts_main_content_blocks.match_bm25(cb.id, 'your search term') IS NOT NULL
-ORDER BY fts_main_content_blocks.match_bm25(cb.id, 'your search term') DESC
+WHERE search_index MATCH 'your search terms'
+ORDER BY rank
 LIMIT 10;
 
 -- Messages per month by source
-SELECT s.id AS source, date_trunc('month', m.created_at) AS month, COUNT(*) AS messages
+SELECT s.id AS source, strftime('%Y-%m', m.created_at) AS month, COUNT(*) AS messages
 FROM messages m
 JOIN conversations c ON c.id = m.conversation_id
 JOIN sources s ON s.id = c.source_id
@@ -109,33 +109,18 @@ FROM conversations c WHERE c.project IS NOT NULL
 GROUP BY c.project ORDER BY conversations DESC;
 `
 
-// archiveReader opens the archive read-only for one request. The daemon
-// holds DuckDB's write lock for a few seconds per run, so a request that
-// lands then waits for it rather than failing.
+// archiveReader opens the archive read-only for one request. Reads don't
+// wait for whatever is writing.
 type archiveReader struct {
 	dbPath string
-	wait   time.Duration
 }
 
 func (a archiveReader) open(ctx context.Context) (*store.Store, error) {
-	deadline := time.Now().Add(a.wait)
-	for {
-		s, err := store.OpenReadOnly(ctx, a.dbPath)
-		if errors.Is(err, store.ErrNoArchive) {
-			return nil, fmt.Errorf("chatstrata database not found at %s; run `chatstrata ingest <source>` first", a.dbPath)
-		}
-		if err == nil || !strings.Contains(strings.ToLower(err.Error()), "lock") || time.Now().After(deadline) {
-			if err == nil {
-				s.LoadFTS(ctx)
-			}
-			return s, err
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
-		}
+	s, err := store.OpenReadOnly(ctx, a.dbPath)
+	if errors.Is(err, store.ErrNoArchive) {
+		return nil, fmt.Errorf("chatstrata database not found at %s; run `chatstrata ingest <source>` first", a.dbPath)
 	}
+	return s, err
 }
 
 type queryInput struct {
@@ -153,7 +138,7 @@ type queryResult struct {
 
 func (a archiveReader) query(ctx context.Context, sqlText string) string {
 	errorJSON := func(msg string) string {
-		// DuckDB errors can echo SQL, including very long string literals.
+		// SQLite errors can echo SQL, including very long string literals.
 		// Leave room for worst-case JSON escaping as well as the envelope.
 		if len(msg) > maxResultBytes/8 {
 			msg = msg[:maxResultBytes/8] + "... (error shortened)"
@@ -170,19 +155,9 @@ func (a archiveReader) query(ctx context.Context, sqlText string) string {
 	}
 	defer func() { _ = s.Close() }()
 
-	qctx, cancel := context.WithTimeout(ctx, queryTimeout)
-	defer cancel()
-	rows, err := s.Conn().QueryContext(qctx, sqlText)
+	cols, values, truncated, err := selectRows(ctx, s, sqlText)
 	if err != nil {
-		if errors.Is(qctx.Err(), context.DeadlineExceeded) {
-			return errorJSON(fmt.Sprintf("Query exceeded %s timeout.", queryTimeout))
-		}
-		return errorJSON("DuckDB error: " + err.Error())
-	}
-	defer func() { _ = rows.Close() }()
-	cols, values, truncated, err := collect(rows)
-	if err != nil {
-		return errorJSON("DuckDB error: " + err.Error())
+		return errorJSON("SQLite error: " + err.Error())
 	}
 	res := queryResult{Columns: cols, Rows: make([]json.RawMessage, 0, len(values)), RowCount: len(values)}
 	if cols == nil {
@@ -197,14 +172,14 @@ func (a archiveReader) query(ctx context.Context, sqlText string) string {
 	}
 	if truncated {
 		res.Truncated = true
-		res.Note = "Results were truncated. Use LEFT() for large text, add LIMIT, or narrow your WHERE clause."
+		res.Note = "Results were truncated. Use substr() for large text, add LIMIT, or narrow your WHERE clause."
 	}
 	b, err := marshalReadable(res)
 	if err != nil {
 		return errorJSON(err.Error())
 	}
 	if len(b) > maxResultBytes {
-		return errorJSON("Result exceeds the response limit. Use shorter column aliases and LEFT() for large text.")
+		return errorJSON("Result exceeds the response limit. Use shorter column aliases and substr() for large text.")
 	}
 	return string(b)
 }
@@ -300,7 +275,7 @@ func runServe(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	server := newMCPServer(archiveReader{dbPath: dbPath, wait: 15 * time.Second})
+	server := newMCPServer(archiveReader{dbPath: dbPath})
 
 	switch *transport {
 	case "stdio":

@@ -101,7 +101,7 @@ func runCase(t *testing.T, c goldenCase) any {
 		}
 	}
 
-	db := filepath.Join(t.TempDir(), "archive.duckdb")
+	db := filepath.Join(t.TempDir(), "archive.sqlite")
 	for tick, s := range c.Steps {
 		applyTruncation(t, work, originals, s, tick)
 		args := []string{"ingest", c.Source, "--path", filepath.Join(work, c.Path), "--db", db, "--raw-events"}
