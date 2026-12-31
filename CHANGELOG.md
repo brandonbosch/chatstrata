@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Run each daemon cycle in its own process, so memory DuckDB keeps after a run
+  is released instead of held until the next one. A failed run no longer stops
+  the daemon (ADR 0015). `--pprof` is now available only while a run is in
+  progress.
 - Fix messages going missing from the archive when a run crashed or failed
   after indexing a log segment. Unfinished conversations are now remembered
   and retried, and `doctor` reports them (ADR 0014, migration 0011). Run

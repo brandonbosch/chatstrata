@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/devsync"
@@ -23,22 +22,42 @@ func runDaemon(e *env, args []string) error {
 	once := fs.Bool("once", false, "Run one collect-and-sync cycle and exit.")
 	debug := fs.Bool("debug", false, "Log per-phase memory and timings (also CHATSTRATA_DEBUG=1).")
 	profileDir := fs.String("profile-dir", "", "Write a Go heap profile at each phase boundary, for memory debugging.")
-	pprofAddr := fs.String("pprof", "", "Serve Go profiles on this address, e.g. 127.0.0.1:6060. Keep it on localhost.")
+	pprofAddr := fs.String("pprof", "", "Serve Go profiles on this address during each run, e.g. 127.0.0.1:6060. Keep it on localhost.")
 	memoryLimit := fs.String("memory-limit", "", "Cap DuckDB memory (e.g. 512MB); default is DuckDB's 80% of RAM.")
 	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the projection (default off; the observation log keeps them).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	e.rawEvents = *rawEvents
 	if *interval < 10*time.Second {
 		return usageError{"--interval must be at least 10s"}
 	}
+	ctx, finish := stopOnTerminate(e.ctx)
+	defer finish()
+	logger := log.New(e.stdout, "", log.LstdFlags)
+
+	if !*once {
+		var child []string
+		if *db != "" {
+			child = append(child, "--db", *db)
+		}
+		if *pprofAddr != "" {
+			child = append(child, "--pprof", *pprofAddr)
+		}
+		child, err := appendDaemonFlags(child, *debug, *profileDir, *memoryLimit, *rawEvents)
+		if err != nil {
+			return err
+		}
+		logger.Printf("chatstrata daemon: collecting and syncing every %s", *interval)
+		return superviseDaemon(ctx, e, logger, *interval, child)
+	}
+
+	e.ctx = ctx
+	e.rawEvents = *rawEvents
 	if *memoryLimit != "" {
 		if err := os.Setenv(store.MemoryLimitEnv, *memoryLimit); err != nil {
 			return err
 		}
 	}
-	logger := log.New(e.stdout, "", log.LstdFlags)
 	if *pprofAddr != "" {
 		stop, err := serveProfiles(*pprofAddr, logger)
 		if err != nil {
@@ -46,42 +65,12 @@ func runDaemon(e *env, args []string) error {
 		}
 		defer stop()
 	}
-	logger.Printf("chatstrata daemon: collecting and syncing every %s", *interval)
-	debugOn := debugEnabled(*debug)
-	for {
-		// The archive is opened per run, so other commands can read it in
-		// between.
-		if err := daemonRun(e, *db, logger, debugOn, *profileDir); err != nil {
-			if *once {
-				return err
-			}
-			logger.Printf("run failed: %s", err)
-			if fatalDatabaseError(err) {
-				// DuckDB keeps the invalidated database for the life of the
-				// process; let the service manager start a clean one.
-				return err
-			}
-		}
-		if *once {
-			return nil
-		}
-		select {
-		case <-e.ctx.Done():
-			return nil
-		case <-time.After(*interval):
-		}
-	}
+	return daemonRun(e, *db, logger, debugEnabled(*debug), *profileDir)
 }
 
-// fatalDatabaseError reports a DuckDB failure that reusing this process cannot
-// recover from.
-func fatalDatabaseError(err error) bool {
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "database has been invalidated") || strings.Contains(msg, "fatal error")
-}
-
-// appendDaemonFlags adds the optional instrumentation flags to a daemon
-// command line, so schedule install can bake them into a unit or plist.
+// appendDaemonFlags adds the optional flags to a daemon command line, for
+// schedule install to bake into a unit or plist and for the daemon to pass to
+// each run.
 func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string, rawEvents bool) ([]string, error) {
 	if debug {
 		argv = append(argv, "--debug")
@@ -119,7 +108,7 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 	a.proj.DeferFTSRebuild = true
 	closed := false
 	// The run total is logged after the archive closes, so it shows what the
-	// process keeps between cycles, not DuckDB's native memory.
+	// process still holds without DuckDB open. Exiting releases it.
 	defer func() { phase("run", runStart, nil) }()
 	defer func() {
 		if !closed {

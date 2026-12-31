@@ -97,8 +97,9 @@ Keep this existing filename and environment variable compatible for upgrades.
 Sync follows ADR 0005: each device writes its own log, IDs are deterministic
 and include source identity/position rather than content alone, and merge
 ordering never depends on wall clocks. Sync moves encrypted immutable segments.
-The daemon closes DuckDB before waiting for the relay. Details and security
-limits: `docs/rewrite/sync.md`.
+The daemon runs each cycle in a child process (`daemon --once`) and never opens
+the archive itself; the child closes DuckDB before waiting for the relay.
+Details and security limits: `docs/rewrite/sync.md`.
 
 Adapters implement `model.Source` and register in `internal/cli`. Each needs a
 golden case and legacy `raw_events` import coverage. Sources without one file
