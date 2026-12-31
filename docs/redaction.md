@@ -44,7 +44,10 @@ chatstrata redact rules --config ...
 
 - email addresses;
 - IPv4 and IPv6 addresses (including `::ffff:` mapped addresses), skipping
-  loopback and unspecified addresses;
+  loopback and unspecified addresses. An IPv6 candidate with fewer than three
+  hex groups that touches an ASCII letter, digit or underscore is left alone,
+  so SQL casts (`created_at::date`) and paths (`std::face`) survive; a valid
+  address standing alone (` ::da `) is still redacted;
 - home paths (`/home/<user>`, `/Users/<user>`, `C:\Users\<user>`), replacing
   only the user segment so the path shape survives;
 - the current OS username, configured usernames, and configured private

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix redaction treating part of a SQL cast or `::` path as an IPv6 address
+  (`created_at::date` became `created_at[REDACTED:IP]te`). Also redact
+  `2001:db8::/32`-style prefixes and addresses after a label's colon
+  (`ip:2001:db8::1`), which were missed. Upgrading doesn't repair text already
+  stored mangled. `redaction_version` changes, so upgrade every synced device.
+  With `collect = true`, a transcript that changes later is read and redacted
+  whole once, and is logged again in full only if the result differs from what
+  was stored; that corrects its text. Unchanged transcripts aren't re-read.
+
 - Run each daemon cycle in its own process, so memory DuckDB keeps after a run
   is released instead of held until the next one. A failed run no longer stops
   the daemon (ADR 0015). `--pprof` is now available only while a run is in
