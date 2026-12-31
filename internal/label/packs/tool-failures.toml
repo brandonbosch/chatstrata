@@ -21,7 +21,7 @@ WITH screened_convs AS (
       AND question = 'is_real_work_session'
       AND value > 0.65
 ),
-results AS (
+results AS MATERIALIZED (
     SELECT conversation_id, tool_use_id, result_text, reported_error, exit_code
     FROM (
         SELECT
