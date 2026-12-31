@@ -185,5 +185,9 @@ func objectKeys(b []byte) ([]string, error) {
 		name, _ := k.(string)
 		keys = append(keys, name)
 	}
+	// More also stops at the end of a cut-off document, so read the brace.
+	if _, err := d.Token(); err != nil {
+		return nil, fmt.Errorf("malformed JSON: %w", err)
+	}
 	return keys, nil
 }
