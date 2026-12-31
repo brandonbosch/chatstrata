@@ -2,6 +2,7 @@ package cli
 
 import (
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/label"
@@ -70,11 +71,24 @@ func openArchiveNoCatchUp(e *env, db string) (*archive, error) {
 }
 
 func lockArchive(e *env, dbPath string) (*store.Lock, error) {
+	boundWriterHeap()
 	wait := e.lockWait
 	if wait == 0 {
 		wait = store.DefaultLockWait
 	}
 	return store.AcquireLock(e.ctx, dbPath, wait)
+}
+
+// writerHeapTarget is where a writer starts collecting garbage harder. Without
+// it, projecting very large conversations lets the heap double past 1.5 GB on
+// machines that need that memory for other things. It is a soft limit: work
+// that needs more still gets it.
+const writerHeapTarget = 768 << 20
+
+func boundWriterHeap() {
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(writerHeapTarget)
+	}
 }
 
 func (a *archive) Close() error { return a.store.Close() }
