@@ -157,7 +157,7 @@ func runDoctor(e *env, args []string) error {
 		return err
 	}
 	if unsaved > 0 {
-		_, _ = fmt.Fprintf(e.stdout, "  ⚠ %d conversations have logged content that isn't in the archive yet; the next collection retries them and reports why if it fails\n", unsaved)
+		_, _ = fmt.Fprintf(e.stdout, "  ⚠ %d conversations have logged content that isn't in the archive yet; the next collection retries them. If this doesn't clear, run `chatstrata rebuild`\n", unsaved)
 		issues++
 	}
 
