@@ -97,14 +97,11 @@ func runDoctor(e *env, args []string) error {
 	defer func() { _ = s.Close() }()
 
 	issues := 0
-	if err := s.CheckIntegrity(e.ctx); err != nil {
-		_, _ = fmt.Fprintf(e.stdout, "  ⚠ the database is damaged (%s); run `chatstrata rebuild`\n", err)
-		issues++
+	n, err := checkDatabase(e, s.Path)
+	if err != nil {
+		return err
 	}
-	if err := checkSearch(e, s.Path); err != nil {
-		_, _ = fmt.Fprintf(e.stdout, "  ⚠ the search index doesn't match the archive (%s); run `chatstrata reindex`\n", err)
-		issues++
-	}
+	issues += n
 	if old, size, ok := duckdbArchive(s.Path); ok {
 		_, _ = fmt.Fprintf(e.stdout, "  ℹ the old DuckDB archive is still there (%s, %s) and isn't used any more; once you're satisfied with this version, delete it: rm '%s'\n",
 			old, diag.Bytes(uint64(size)), old)
@@ -170,7 +167,7 @@ func runDoctor(e *env, args []string) error {
 		issues++
 	}
 
-	n, err := checkSources(e, s)
+	n, err = checkSources(e, s)
 	if err != nil {
 		return err
 	}
@@ -185,22 +182,32 @@ func runDoctor(e *env, args []string) error {
 	return nil
 }
 
-// checkSearch compares the search index with the text. That needs the writer
-// lock, so it is skipped while something else is writing.
-func checkSearch(e *env, dbPath string) error {
+// checkDatabase verifies the database file and compares the search index with
+// the text, and returns the number of issues printed. It needs the writer
+// lock: FTS5 reports false damage when checked while another process writes.
+func checkDatabase(e *env, dbPath string) (int, error) {
 	lock, err := store.AcquireLock(e.ctx, dbPath, 0)
 	if errors.Is(err, store.ErrBusy) {
-		return nil
+		_, _ = fmt.Fprintf(e.stdout, "  ℹ skipped the integrity check while the archive is being written; run `chatstrata doctor` again for it (%s)\n", err)
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	s, err := store.OpenLocked(e.ctx, lock)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer func() { _ = s.Close() }()
-	return s.CheckSearch(e.ctx)
+	if err := s.CheckIntegrity(e.ctx); err != nil {
+		_, _ = fmt.Fprintf(e.stdout, "  ⚠ the database is damaged (%s); run `chatstrata rebuild`\n", err)
+		return 1, nil
+	}
+	if err := s.CheckSearch(e.ctx); err != nil {
+		_, _ = fmt.Fprintf(e.stdout, "  ⚠ the search index doesn't match the archive (%s); run `chatstrata reindex`\n", err)
+		return 1, nil
+	}
+	return 0, nil
 }
 
 // duckdbArchive finds the database of an earlier version beside dbPath.
