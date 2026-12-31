@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Record git commit evidence from transcripts: every `git commit` call and the
+  hashes it printed, in the new `git_evidence` table (ADR 0012, migration 0010).
+  New and changed conversations are covered automatically; run `chatstrata
+  rebuild` to fill in the rest. `doctor` reports how many are missing.
 - Fix collection stopping with "corrupt segment" after logging a conversation
   over 32 MiB compressed. The writer and readers now share one limit, and a
   damaged segment is reported and skipped instead of stopping the daemon or

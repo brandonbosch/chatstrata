@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/brandonbosch/chatstrata/v2/internal/evidence"
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 	"github.com/brandonbosch/chatstrata/v2/internal/obslog"
 	"github.com/brandonbosch/chatstrata/v2/internal/redact"
@@ -137,6 +138,11 @@ func (p *Projector) Project(ctx context.Context, key obslog.Key) (Outcome, error
 	}
 	action, err := p.Store.Ingest(ctx, key.Source, conv, nil)
 	if err != nil {
+		return Unchanged, err
+	}
+	// Evidence is not part of the content hash, so it is refreshed even when
+	// the conversation itself is unchanged (ADR 0012).
+	if err := p.Store.ReplaceEvidence(ctx, key.Source, conv, evidence.Commits(conv)); err != nil {
 		return Unchanged, err
 	}
 	if err := p.Store.ReplaceDivergences(ctx, key.Source, key.Locator, divs); err != nil {
