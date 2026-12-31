@@ -1,9 +1,11 @@
 package sqlfunc
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
+	_ "time/tzdata" // Windows has no system zone database
 
 	"github.com/ncruces/go-sqlite3"
 )
@@ -52,6 +54,7 @@ func addFunc(name string) scalar {
 			tsArg, unitArg = 2, 0
 		}
 		unit, n := unitName(args[unitArg]), args[1].Float()
+		local := wall(args[tsArg])
 		t, err := value(args[tsArg])
 		if err != nil {
 			return err
@@ -59,7 +62,7 @@ func addFunc(name string) scalar {
 		if t, err = add(t, n, unit); err != nil {
 			return err
 		}
-		return resultTime(ctx, t)
+		return resultLike(ctx, t, local)
 	}}
 }
 
@@ -143,8 +146,40 @@ func leftPad(n, width int) string {
 	return strings.Repeat("0", max(width-len(s), 0)) + s
 }
 
+// toTime is CAST(x AS TIME): the time of day, with any fraction.
+func toTime(ctx sqlite3.Context, v sqlite3.Value) error {
+	t, err := value(v)
+	if err != nil {
+		return err
+	}
+	return text(ctx, t.Format("15:04:05.999999"))
+}
+
+// atTimeZone gives the wall time of an instant in a named zone.
+func atTimeZone() scalar {
+	zones := map[string]*time.Location{}
+	return scalar{name: "at_time_zone", min: 2, max: 2, fn: func(ctx sqlite3.Context, args []sqlite3.Value) error {
+		name := args[1].Text()
+		zone := zones[name]
+		if zone == nil {
+			var err error
+			if zone, err = time.LoadLocation(name); err != nil || name == "" || name == "Local" {
+				return fmt.Errorf("unknown time zone %q; use an IANA name such as 'America/Los_Angeles' or 'UTC', "+
+					"or datetime(x, 'localtime') for this machine's zone", name)
+			}
+			zones[name] = zone
+		}
+		t, err := value(args[0])
+		if err != nil {
+			return err
+		}
+		return resultLike(ctx, t.In(zone), true)
+	}}
+}
+
 func dateFuncs() []scalar {
 	list := []scalar{
+		atTimeZone(),
 		{name: "date_trunc", min: 2, max: 2, fn: dateTrunc},
 		{name: "date_part", min: 2, max: 2, fn: func(ctx sqlite3.Context, args []sqlite3.Value) error {
 			return part(ctx, unitName(args[0]), args[1])

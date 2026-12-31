@@ -48,7 +48,7 @@ func (t *translator) transform(seq []*node) ([]*node, *Error) {
 		}
 	}
 	for _, p := range []pass{
-		(*translator).clauses, (*translator).primaries, (*translator).casts, (*translator).declare,
+		(*translator).clauses, (*translator).primaries, (*translator).casts, (*translator).zones, (*translator).declare,
 		(*translator).arithmetic, (*translator).comparisons, (*translator).grouping,
 	} {
 		if seq, err = p(t, seq); err != nil {

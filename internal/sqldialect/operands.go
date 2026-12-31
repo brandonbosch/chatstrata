@@ -14,6 +14,8 @@ const (
 	cList           // JSON array standing in for a DuckDB list
 	cReal
 	cTSDiff // timestamp minus timestamp, only valid inside epoch()
+	cLocal  // wall time in a named zone: timestamp text without Z
+	cTime   // time of day, 'HH:MM:SS[.ffffff]'
 )
 
 var tsColumns = map[string]bool{
@@ -153,7 +155,15 @@ func (t *translator) classify(seq []*node) class {
 
 func (t *translator) classifyCall(name string, args [][]*node) class {
 	switch name {
-	case "DATE_TRUNC", "TO_TS", "TS_ADD", "TO_TIMESTAMP":
+	case "DATE_TRUNC", "TS_ADD":
+		// Both keep a wall time a wall time.
+		for _, a := range args {
+			if t.classify(a) == cLocal {
+				return cLocal
+			}
+		}
+		return cTS
+	case "TO_TS", "TO_TIMESTAMP":
 		return cTS
 	case "DATE":
 		return cDate

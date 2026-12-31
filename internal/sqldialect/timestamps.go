@@ -1,6 +1,7 @@
 package sqldialect
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 	"time"
@@ -54,26 +55,63 @@ func typedLiteral(word, lit string) (*node, *Error) {
 	return build(cTS, quote(canon)), nil
 }
 
-// againstTS rewrites the other side of a comparison with a timestamp so that
+var clockLiteral = regexp.MustCompile(`^\s*(\d\d?):(\d\d)(?::(\d\d(?:\.\d{1,6})?))?\s*$`)
+
+// canonicalClock writes a time of day the way to_time does.
+func canonicalClock(s string) (string, bool) {
+	m := clockLiteral.FindStringSubmatch(s)
+	if m == nil {
+		return "", false
+	}
+	v, err := time.Parse("15:4:5.999999", m[1]+":"+m[2]+":"+cmp.Or(m[3], "0"))
+	if err != nil {
+		return "", false
+	}
+	return v.Format("15:04:05.999999"), true
+}
+
+// temporal reports whether values of the class are compared as time text.
+func temporal(c class) bool { return c == cTS || c == cLocal || c == cTime }
+
+// coerce rewrites the other side of a comparison with a time of class c so that
 // comparing the two as text is comparing them as times. It returns the node
 // that replaces other, or nil to leave it.
-func (t *translator) againstTS(other []*node) *node {
-	if len(other) == 1 && other[0].kind == kString {
+func (t *translator) coerce(c class, other []*node) *node {
+	literal := len(other) == 1 && other[0].kind == kString
+	if c == cTime {
+		if literal {
+			if canon, ok := canonicalClock(unquote(other[0].text)); ok {
+				return build(cTime, quote(canon))
+			}
+		}
+		return nil
+	}
+	// A wall time is the same text as a timestamp without the Z.
+	shape := func(canon string) string {
+		if c == cLocal {
+			return quote(strings.TrimSuffix(canon, "Z"))
+		}
+		return quote(canon)
+	}
+	if literal {
 		canon, zoned, _, ok := canonicalTime(unquote(other[0].text))
-		if !ok {
+		if !ok || zoned && c == cLocal {
 			return nil
 		}
-		t.dateLiteral = t.dateLiteral || !zoned
-		return build(cTS, quote(canon))
+		t.dateLiteral = t.dateLiteral || !zoned && c == cTS
+		return build(c, shape(canon))
 	}
 	if t.classify(other) != cDate {
 		return nil
 	}
 	if len(other) == 1 && other[0].class == cDate {
 		if text := compact(other); strings.HasPrefix(text, "'") {
-			t.dateLiteral = true
-			return build(cTS, quote(unquote(text)+" 00:00:00.000000Z"))
+			t.dateLiteral = t.dateLiteral || c == cTS
+			return build(c, shape(unquote(text)+" 00:00:00.000000Z"))
 		}
 	}
-	return build(cTS, "to_ts(", other, ")")
+	if c == cLocal {
+		return build(c, "(date(", other, ") || ' 00:00:00.000000')")
+	}
+	return build(c, "to_ts(", other, ")")
 }

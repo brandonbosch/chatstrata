@@ -76,6 +76,25 @@ func value(v sqlite3.Value) (time.Time, error) {
 	return parseTime(string(s))
 }
 
+// localLayout is a wall time in a named zone: the archive's shape without Z.
+const localLayout = "2006-01-02 15:04:05.000000"
+
+// wall reports whether the value is a wall time, which stays one when moved.
+func wall(v sqlite3.Value) bool {
+	s := v.RawText()
+	return len(s) == len(localLayout) && s[10] == ' ' && s[19] == '.'
+}
+
+// resultLike returns t in the shape of the value it was computed from.
+func resultLike(ctx sqlite3.Context, t time.Time, local bool) error {
+	if !local {
+		return resultTime(ctx, t)
+	}
+	var buf [len(localLayout)]byte
+	ctx.ResultRawText(t.AppendFormat(buf[:0], localLayout))
+	return nil
+}
+
 func resultTime(ctx sqlite3.Context, t time.Time) error {
 	if y := t.Year(); y < 0 || y > 9999 {
 		return fmt.Errorf("timestamp out of range: year %d", y)

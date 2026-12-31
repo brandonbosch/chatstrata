@@ -42,7 +42,7 @@ func (t *translator) compare(seq []*node, i int) ([]*node, int, *Error) {
 	lhs, rhs := seq[from:i], seq[i+1:to]
 	l, r := t.classify(lhs), t.classify(rhs)
 	// "x" = ... where x is a date: a UTC day the caller may want to know about.
-	if (l == cDate || r == cDate) && l != cTS && r != cTS {
+	if (l == cDate || r == cDate) && !temporal(l) && !temporal(r) {
 		for _, side := range [][]*node{lhs, rhs} {
 			if len(side) == 1 && side[0].kind == kString {
 				t.dateLiteral = true
@@ -50,12 +50,14 @@ func (t *translator) compare(seq []*node, i int) ([]*node, int, *Error) {
 		}
 	}
 	switch {
-	case l == cTS:
-		if e := t.againstTS(rhs); e != nil {
+	case l == cTS && r == cLocal || l == cLocal && r == cTS:
+		return nil, 0, mixedZones(t.original(seq[from:to]))
+	case temporal(l):
+		if e := t.coerce(l, rhs); e != nil {
 			return replace(seq, i+1, to, e), i, nil
 		}
-	case r == cTS:
-		if e := t.againstTS(lhs); e != nil {
+	case temporal(r):
+		if e := t.coerce(r, lhs); e != nil {
 			seq = replace(seq, from, i, e)
 			return seq, from + 1, nil
 		}
@@ -133,7 +135,11 @@ func (t *translator) between(seq []*node, i int) []*node {
 		x--
 	}
 	from, mid := primaryStart(seq, x), primaryEnd(seq, i+1)
-	if from < 0 || mid < 0 || !at(seq, mid).is("AND") || t.classify(seq[from:x+1]) != cTS {
+	if from < 0 || mid < 0 || !at(seq, mid).is("AND") {
+		return seq
+	}
+	c := t.classify(seq[from : x+1])
+	if !temporal(c) {
 		return seq
 	}
 	end := primaryEnd(seq, mid+1)
@@ -141,10 +147,10 @@ func (t *translator) between(seq []*node, i int) []*node {
 		return seq
 	}
 	// The upper bound first: replacing it does not move the lower one.
-	if e := t.againstTS(seq[mid+1 : end]); e != nil {
+	if e := t.coerce(c, seq[mid+1:end]); e != nil {
 		seq = replace(seq, mid+1, end, e)
 	}
-	if e := t.againstTS(seq[i+1 : mid]); e != nil {
+	if e := t.coerce(c, seq[i+1:mid]); e != nil {
 		seq = replace(seq, i+1, mid, e)
 	}
 	return seq
@@ -168,8 +174,8 @@ func (t *translator) in(seq []*node, i int) {
 			out = append(out, raw(", "))
 		}
 		switch {
-		case c == cTS:
-			if e := t.againstTS(item); e != nil {
+		case temporal(c):
+			if e := t.coerce(c, item); e != nil {
 				item, changed = []*node{e}, true
 			}
 		case (c == cJSONText || c == cWrapText) && len(item) == 1:

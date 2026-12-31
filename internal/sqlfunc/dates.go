@@ -75,6 +75,7 @@ func dateTrunc(ctx sqlite3.Context, args []sqlite3.Value) error {
 			return nil
 		}
 	}
+	local := wall(args[1])
 	t, err := value(args[1])
 	if err != nil {
 		return err
@@ -82,7 +83,7 @@ func dateTrunc(ctx sqlite3.Context, args []sqlite3.Value) error {
 	if t, err = truncate(unit, t); err != nil {
 		return err
 	}
-	return resultTime(ctx, t)
+	return resultLike(ctx, t, local)
 }
 
 // part returns one field of a timestamp.

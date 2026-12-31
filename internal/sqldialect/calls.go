@@ -18,6 +18,10 @@ func (t *translator) primaries(seq []*node) ([]*node, *Error) {
 			return nil, fail("named arguments (:=) are not supported", "pass the arguments by position")
 		case n.bracket():
 			err = bracketName(seq, i)
+		case n.is("TIME") && next.kind == kString && !at(seq, i-1).punct(".") && !at(seq, i-2).is("AT"):
+			if canon, ok := canonicalClock(unquote(next.text)); ok {
+				seq = replace(seq, i, i+2, build(cTime, quote(canon)))
+			}
 		case n.is("DATE", "TIMESTAMP", "TIMESTAMPTZ") && next.kind == kString && !at(seq, i-1).punct("."):
 			var e *node
 			if e, err = typedLiteral(n.up, next.text); err == nil {
@@ -151,7 +155,6 @@ var unsupported = map[string]string{
 	"BIT_XOR":                   "compare sets with md5(group_concat(x, ',' ORDER BY x))",
 	"CURRENT_SETTING":           "there are no DuckDB settings; the archive is a read-only SQLite database",
 	"STRPTIME":                  "timestamps are ISO text already; use to_ts(text) for an ISO date or time",
-	"TO_CHAR":                   "use strftime('%Y-%m-%d', timestamp)",
 	"DATE_FORMAT":               "use strftime('%Y-%m-%d', timestamp)",
 	"AGE":                       "use date_diff('day', earlier, later)",
 	"TO_JSON":                   "use json_quote(value) for a scalar, or json(value) for JSON text",

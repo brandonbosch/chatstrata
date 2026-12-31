@@ -2,7 +2,7 @@ package sqldialect
 
 import "strings"
 
-const supportedTypes = "cast to INTEGER, DOUBLE, DECIMAL(p,s), VARCHAR, DATE, TIMESTAMP, BOOLEAN or JSON"
+const supportedTypes = "cast to INTEGER, DOUBLE, DECIMAL(p,s), VARCHAR, DATE, TIME, TIMESTAMP, BOOLEAN or JSON"
 
 // typeName reads the type starting at seq[i]: its lower-case name, its
 // modifier group and the offset after it.
@@ -123,6 +123,8 @@ func (t *translator) cast(x []*node, typ string, mod *node, form castForm) (*nod
 			c = got
 		}
 		return build(c, "CAST(", x, " AS TEXT)"), nil
+	case typ == "time":
+		return fn(cTime, "to_time"), nil
 	case typ == "date":
 		return build(cDate, "date(", x, ")"), nil
 	case typ == "timestamp" || typ == "timestamptz" || typ == "datetime":

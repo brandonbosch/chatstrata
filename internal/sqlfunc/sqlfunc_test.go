@@ -74,6 +74,12 @@ func TestFunctions(t *testing.T) {
 		"try_to_ts('nonsense')":                  "NULL",
 		"strftime_duck(" + ts + ", '%-m/%y %j')": "8/26 243",
 
+		"at_time_zone('2026-01-15 07:30:00.000000Z', 'America/Los_Angeles')":                    "2026-01-14 23:30:00.000000",
+		"at_time_zone('2026-07-15 07:30:00.000000Z', 'America/Los_Angeles')":                    "2026-07-15 00:30:00.000000",
+		"date_trunc('day', at_time_zone('2026-01-15 07:30:00.000000Z', 'America/Los_Angeles'))": "2026-01-14 00:00:00.000000",
+		"ts_add(at_time_zone('2026-01-15 07:30:00.000000Z', 'UTC'), 1, 'day')":                  "2026-01-16 07:30:00.000000",
+		"to_time('2026-01-15 07:30:00.500000Z')":                                                "07:30:00.5", "try_to_time('x')": "NULL",
+
 		"to_int(2.5)": "2", "to_int(3.5)": "4", "to_int('-1.6')": "-2", "try_to_real('x')": "NULL",
 
 		"greatest(NULL, NULL)": "NULL", "least('b', 'a')": "a",
@@ -115,6 +121,7 @@ func TestBadArguments(t *testing.T) {
 		"quantile_cont(1, 2)":                   "between 0 and 1",
 		"median('x')":                           "epoch(column)",
 		"to_bool('maybe')":                      "TRY_CAST",
+		"at_time_zone('2026-01-01', 'PST8')":    "America/Los_Angeles",
 		"to_int('1e99')":                        "integer range",
 		"repeat('x', 100000000)":                "too big",
 		"json_keys('{')":                        "malformed JSON",

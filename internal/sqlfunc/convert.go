@@ -80,6 +80,7 @@ func convertFuncs() []scalar {
 		ctx.ResultInt64(int64(f))
 		return nil
 	})...)
+	out = append(out, conversion("to_time", toTime)...)
 	// to_ts is registered with the date functions.
 	out = append(out, scalar{name: "try_to_ts", min: 1, max: 1, fn: func(ctx sqlite3.Context, args []sqlite3.Value) error {
 		if t, err := value(args[0]); err == nil && resultTime(ctx, t) == nil {

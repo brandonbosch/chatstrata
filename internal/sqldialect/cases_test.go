@@ -26,7 +26,7 @@ var cases = []struct{ in, sql, want string }{
 	{
 		`SELECT id FROM conversations WHERE title ILIKE 'fix!_%' ESCAPE '!'`,
 		`SELECT id FROM conversations WHERE title LIKE 'fix!_%' ESCAPE '!'`,
-		``,
+		"",
 	},
 	{
 		`SELECT id FROM conversations WHERE title ~ '^Fix'`,
@@ -355,7 +355,7 @@ var cases = []struct{ in, sql, want string }{
 	},
 	{
 		`FROM sources SELECT name`,
-		``,
+		"",
 		`ERR`,
 	},
 	{
@@ -473,5 +473,35 @@ b' = 'a' || char(10) || 'b'`,
 		`SELECT count(*) FROM (SELECT 'İstanbul' AS t) WHERE lower(t) LIKE '%istan%'`,
 		`SELECT count(*) FROM (SELECT 'İstanbul' AS t) WHERE (t LIKE '%istan%' OR lowers_to_ascii(t) AND lower(t) LIKE '%istan%')`,
 		`1`,
+	},
+	{
+		`SELECT started_at AT TIME ZONE 'America/Los_Angeles', timezone('UTC', started_at) FROM conversations WHERE id = 'c1'`,
+		`SELECT at_time_zone(started_at, 'America/Los_Angeles'), at_time_zone(started_at, 'UTC') AS "timezone('UTC', started_at)" FROM conversations WHERE id = 'c1'`,
+		`2026-01-31 02:00:00.000000|2026-01-31 10:00:00.000000`,
+	},
+	{
+		`SELECT count(*) FROM messages WHERE created_at AT TIME ZONE 'America/Los_Angeles' >= '2026-01-31T02:05'`,
+		`SELECT count(*) FROM messages WHERE at_time_zone(created_at, 'America/Los_Angeles') >= '2026-01-31 02:05:00.000000'`,
+		`2`,
+	},
+	{
+		`SELECT count(*) FROM messages WHERE date_trunc('day', created_at AT TIME ZONE 'America/Los_Angeles') = DATE '2026-01-31'`,
+		`SELECT count(*) FROM messages WHERE date_trunc('day', at_time_zone(created_at, 'America/Los_Angeles')) = '2026-01-31 00:00:00.000000'`,
+		`2`,
+	},
+	{
+		`SELECT max(created_at) AT TIME ZONE 'America/Los_Angeles' - INTERVAL 1 DAY, hour(min(created_at) AT TIME ZONE 'America/Los_Angeles') FROM messages WHERE id = 'm1'`,
+		`SELECT ts_add(at_time_zone(max(created_at), 'America/Los_Angeles'), -1, 'day') AS "max(created_at) AT TIME ZONE 'America/Los_Angeles' - INTERVAL 1 DAY", hour(at_time_zone(min(created_at), 'America/Los_Angeles')) AS "hour(min(created_at) AT TIME ZONE 'America/Los_Angeles')" FROM messages WHERE id = 'm1'`,
+		`2026-01-30 02:00:00.000000|2`,
+	},
+	{
+		`SELECT started_at::time, CAST(ended_at AS TIME), TIME '9:05' FROM conversations WHERE id = 'c1'`,
+		`SELECT to_time(started_at) AS "started_at::time", to_time(ended_at) AS "CAST(ended_at AS TIME)", '09:05:00' FROM conversations WHERE id = 'c1'`,
+		`10:00:00|11:30:00|09:05:00`,
+	},
+	{
+		`SELECT count(*) FROM messages WHERE created_at::time BETWEEN '10:00' AND '10:05'`,
+		`SELECT count(*) FROM messages WHERE to_time(created_at) BETWEEN '10:00:00' AND '10:05:00'`,
+		`2`,
 	},
 }

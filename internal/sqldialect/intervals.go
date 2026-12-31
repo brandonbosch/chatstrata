@@ -62,7 +62,11 @@ func interval(seq []*node, i int) ([]span, int, *Error) {
 }
 
 // addSpans applies an interval to a timestamp expression.
-func addSpans(x []*node, parts []span, negate bool) *node {
+func (t *translator) addSpans(x []*node, parts []span, negate bool) *node {
+	cl := cTS
+	if t.classify(x) == cLocal {
+		cl = cLocal
+	}
 	var e *node
 	for _, p := range parts {
 		n := p.n
@@ -77,7 +81,7 @@ func addSpans(x []*node, parts []span, negate bool) *node {
 		if e != nil {
 			base = []*node{e}
 		}
-		e = build(cTS, "ts_add(", base, ", "+n+", '"+p.unit+"')")
+		e = build(cl, "ts_add(", base, ", "+n+", '"+p.unit+"')")
 	}
 	return e
 }
@@ -165,7 +169,7 @@ func (t *translator) leadingInterval(seq []*node, i int) ([]*node, *Error) {
 	}
 	if at(seq, end).op("+") {
 		if to := primaryEnd(seq, end+1); to > 0 {
-			return replace(seq, i, to, addSpans(seq[end+1:to], parts, false)), nil
+			return replace(seq, i, to, t.addSpans(seq[end+1:to], parts, false)), nil
 		}
 	}
 	if prev := at(seq, i-1); isComparison(prev) && at(seq, i-2).class == cTSDiff {
@@ -187,7 +191,7 @@ func (t *translator) addSubtract(seq []*node, i int) ([]*node, int, *Error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		return replace(seq, from, end, addSpans(seq[from:i], parts, minus)), from, nil
+		return replace(seq, from, end, t.addSpans(seq[from:i], parts, minus)), from, nil
 	}
 	to := primaryEnd(seq, i+1)
 	if to < 0 {
@@ -195,11 +199,13 @@ func (t *translator) addSubtract(seq []*node, i int) ([]*node, int, *Error) {
 	}
 	lhs, rhs := seq[from:i], seq[i+1:to]
 	l, r := t.classify(lhs), t.classify(rhs)
-	isTime := func(c class) bool { return c == cTS || c == cDate }
+	isTime := func(c class) bool { return c == cTS || c == cDate || c == cLocal }
 	var e *node
 	switch {
 	case !isTime(l) && !isTime(r):
 		return seq, i, nil
+	case minus && (l == cLocal && r == cTS || l == cTS && r == cLocal):
+		return nil, 0, mixedZones(t.original(seq[from:to]))
 	case minus && l == cDate && r == cDate:
 		e = build(cUnknown, "date_diff('day', ", rhs, ", ", lhs, ")")
 	case minus && isTime(l) && (isTime(r) || len(rhs) == 1 && rhs[0].kind == kString):

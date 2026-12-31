@@ -33,7 +33,7 @@ func init() {
 		"DATE_TRUNC": unitFirst("DATE_TRUNC", cTS), "DATETRUNC": unitFirst("date_trunc", cTS),
 		"DATE_PART": unitFirst("DATE_PART", cUnknown), "DATEPART": unitFirst("date_part", cUnknown),
 		"DATE_DIFF": unitFirst("DATE_DIFF", cUnknown), "DATEDIFF": unitFirst("date_diff", cUnknown),
-		"DATE_SUB": shift(true), "DATE_ADD": shift(false),
+		"TIMEZONE": timezoneCall, "TO_CHAR": toChar, "DATE_SUB": shift(true), "DATE_ADD": shift(false),
 		"STRFTIME": strftimeCall, "FORMAT": format, "RANDOM": random,
 		"EPOCH": epoch("epoch"), "EPOCH_MS": epoch("epoch_ms"),
 		"TO_TS": classed(cTS), "TS_ADD": classed(cTS), "TO_TIMESTAMP": classed(cTS), "DATE": classed(cDate),
@@ -141,6 +141,9 @@ func unitFirst(name string, cl class) rewrite {
 			c.rename(name)
 		}
 		c.seq[c.i].class = cl
+		if cl == cTS && len(c.args) == 2 && c.t.classify(c.args[1]) == cLocal {
+			c.seq[c.i].class = cLocal
+		}
 		return c.seq, nil
 	}
 }
@@ -153,7 +156,7 @@ func shift(negate bool) rewrite {
 			if err != nil || end != len(c.args[1]) {
 				return nil, fail("unsupported INTERVAL form", intervalForms)
 			}
-			return replace(c.seq, c.i, c.end, addSpans(c.args[0], parts, negate)), nil
+			return replace(c.seq, c.i, c.end, c.t.addSpans(c.args[0], parts, negate)), nil
 		}
 		if len(c.args) == 3 && negate {
 			return unitFirst("date_sub", cUnknown)(c)

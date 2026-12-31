@@ -191,7 +191,8 @@ func (t *translator) qualifyError(seq []*node, q int) *Error {
 	if over+2 == end {
 		test = ""
 	}
-	hint := "SELECT * FROM (SELECT " + t.original(seq[sel+1:from]) + ", " + t.original(seq[start:over+2]) + " AS rn " +
+	window := t.expandAliases(seq, sel, t.original(seq[start:over+2]))
+	hint := "SELECT * FROM (SELECT " + t.original(seq[sel+1:from]) + ", " + window + " AS rn " +
 		t.original(seq[from:q]) + ") WHERE rn " + test
 	if end < len(seq) {
 		hint += " " + t.original(seq[end:]) + " (name result columns, not table aliases, outside the subquery)"
@@ -217,6 +218,54 @@ func (t *translator) distinctOnError(seq []*node, i int) *Error {
 			after = " " + t.original(seq[stop:])
 		}
 	}
-	return fail(msg, "write SELECT * FROM (SELECT "+t.original(seq[i+3:from])+", row_number() OVER (PARTITION BY "+keys+
-		" ORDER BY "+by+") AS rn "+t.original(seq[from:end])+") WHERE rn = 1"+after)
+	window := t.expandAliases(seq, find(seq, 0, "SELECT"), "row_number() OVER (PARTITION BY "+keys+" ORDER BY "+by+")")
+	return fail(msg, "write SELECT * FROM (SELECT "+t.original(seq[i+3:from])+", "+window+" AS rn "+t.original(seq[from:end])+") WHERE rn = 1"+after)
 }
+
+// expandAliases replaces the names of result columns in a window with their
+// expressions: DuckDB lets a window use them, and SQLite's subquery cannot.
+func (t *translator) expandAliases(seq []*node, sel int, window string) string {
+	if sel < 0 {
+		return window
+	}
+	aliases := map[string]string{}
+	for _, r := range itemRanges(seq, sel) {
+		item := seq[r[0]:r[1]]
+		if len(item) > 1 && item[0].is("ON") {
+			item = item[2:]
+		}
+		if len(item) < 2 || !hasAlias(item) {
+			continue
+		}
+		name := strings.ToLower(strings.Trim(item[len(item)-1].text, "\"`"))
+		expr := item[:len(item)-1]
+		if expr[len(expr)-1].is("AS") {
+			expr = expr[:len(expr)-1]
+		}
+		// A real column of the same name takes precedence over the alias.
+		if !archiveColumns[name] {
+			aliases[name] = t.original(expr)
+		}
+	}
+	toks, err := lex(window)
+	if err != nil {
+		return window
+	}
+	var b strings.Builder
+	for i, tok := range toks {
+		text := tok.text
+		qualified := i > 0 && toks[i-1].text == "." || i+1 < len(toks) && (toks[i+1].text == "." || toks[i+1].text == "(")
+		expr, ok := aliases[strings.ToLower(strings.Trim(text, "\"`"))]
+		if ok && !qualified && (tok.kind == kWord || tok.kind == kQuoted) {
+			text = expr
+			if strings.ContainsAny(expr, " +-*/|") && !strings.HasSuffix(expr, ")") {
+				text = "(" + expr + ")"
+			}
+		}
+		b.WriteString(tok.pre + text)
+	}
+	return b.String()
+}
+
+var archiveColumns = set(`id source_id source_native_id title project started_at ended_at message_count conversation_id
+	role model created_at sequence_index metadata message_id block_index type text tool_name tool_use_id payload name`)
