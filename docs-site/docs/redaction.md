@@ -39,7 +39,8 @@ lists every rule in your policy.
 **Personal details.**
 
 - email addresses
-- IPv4 and IPv6 addresses, except loopback and unspecified ones
+- IPv4 and IPv6 addresses, except loopback and unspecified ones. A short IPv6
+  match inside an identifier, such as `created_at::date`, is left alone
 - the user segment of home paths (`/home/<user>`, `/Users/<user>`,
   `C:\Users\<user>`), so the path keeps its shape
 - your OS username, plus any usernames you configure

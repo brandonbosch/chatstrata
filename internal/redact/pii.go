@@ -219,26 +219,7 @@ func detectIPs(text string) []Finding {
 		}
 		out = append(out, Finding{Start: loc[0], End: loc[1], RuleID: "pii-ip", Category: "IP", priority: 60})
 	}
-	for _, loc := range ipv6Pattern.FindAllStringIndex(text, -1) {
-		if insideAny(loc, mapped) {
-			continue
-		}
-		raw := strings.TrimRight(text[loc[0]:loc[1]], ":")
-		if raw == "" {
-			continue
-		}
-		end := loc[0] + len(raw)
-		addrPart := raw
-		if i := strings.IndexByte(addrPart, '%'); i >= 0 {
-			addrPart = addrPart[:i]
-		}
-		addr, err := netip.ParseAddr(addrPart)
-		if err != nil || !addr.Is6() || trivialIP(addr) {
-			continue
-		}
-		out = append(out, Finding{Start: loc[0], End: end, RuleID: "pii-ip", Category: "IP", priority: 60})
-	}
-	return out
+	return append(out, detectIPv6(text, mapped)...)
 }
 
 func trivialIP(addr netip.Addr) bool {

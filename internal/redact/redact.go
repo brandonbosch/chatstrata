@@ -30,7 +30,7 @@ import (
 const (
 	engineVersion       = "redact-2"
 	supplementalVersion = "ai-2"
-	piiVersion          = "pii-1"
+	piiVersion          = "pii-2"
 	placeholderVersion  = "typed-1"
 )
 
