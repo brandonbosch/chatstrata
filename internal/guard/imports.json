@@ -109,6 +109,12 @@
         "internal/pystr"
       ]
     },
+    "internal/sqldialect": {
+      "may_use": []
+    },
+    "internal/sqlfunc": {
+      "may_use": []
+    },
     "internal/store": {
       "may_use": [
         "internal/evidence",
