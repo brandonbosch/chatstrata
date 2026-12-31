@@ -107,7 +107,11 @@ it (ADR 0005), so the engine can change without converting any data.
 
 ## Consequences
 
-- @MEASURED@
+- Measured on a real archive (3,055 conversations, 431k blocks), peak memory
+  before and after: a substring query 734 to 35 MiB, a daemon run with nothing
+  new 165 to 35 MiB, a run after one 65 MB conversation grew 2.4 GiB to 474 MiB,
+  a full rebuild 5.1 GiB to 0.9 GiB (217 s to 138 s). The file shrank from 3.6
+  to 2.1 GB. Every row and content hash matched between the two engines.
 - Upgrading needs disk space for a second database until the user deletes the
   old `.duckdb` file.
 - After the upgrade each source file is read whole once, as after any rebuild.
