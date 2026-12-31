@@ -17,6 +17,9 @@ func (s *Store) deleteConversation(ctx context.Context, source, nativeID, convID
 		args []any
 	}{
 		{`UPDATE conversations SET source_file_mtime = NULL, content_hash = NULL WHERE id = ?`, []any{convID}},
+		{`DELETE FROM evidence_state WHERE conversation_id = ?`, []any{convID}},
+		{`DELETE FROM git_evidence WHERE conversation_id = ?`, []any{convID}},
+		{`DELETE FROM check_runs WHERE conversation_id = ?`, []any{convID}},
 		{`DELETE FROM message_embeddings WHERE ` + inConversation, []any{convID}},
 		{`DELETE FROM attachments WHERE ` + inConversation, []any{convID}},
 		{`DELETE FROM content_blocks WHERE ` + inConversation, []any{convID}},

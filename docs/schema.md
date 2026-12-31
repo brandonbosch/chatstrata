@@ -1,6 +1,6 @@
 # Schema
 
-**Schema version:** 7
+**Schema version:** 10
 
 chatstrata stores conversations in a normalized form designed to be source-agnostic.
 The same tables hold Claude Code sessions, Codex CLI sessions, and claude.ai
@@ -128,6 +128,43 @@ time, targets labeled, failures, input tokens used, and (v7) the
 
 ### `message_embeddings`
 Retained for compatibility. Go does not generate or migrate embeddings.
+
+## Git evidence (v10)
+
+What transcripts record about git, derived during projection. See
+[ADR 0012](adr/0012-git-and-check-outcomes.md).
+These rows are **candidates, not confirmed commits**: no repository is read, and
+a hash printed by a commit command can name an older commit or not be a commit
+at all.
+
+### `git_evidence`
+
+| column          | type        | notes                                                         |
+|-----------------|-------------|---------------------------------------------------------------|
+| id              | VARCHAR PK  | deterministic                                                 |
+| conversation_id | VARCHAR     | -> conversations.id                                           |
+| block_id        | VARCHAR     | -> content_blocks.id of the tool call that ran `git commit`   |
+| kind            | VARCHAR     | `commit`                                                      |
+| basis           | VARCHAR     | how it was found, below                                       |
+| commit_sha      | VARCHAR     | as printed, possibly abbreviated; NULL for `commit_command`   |
+| branch          | VARCHAR     | from the banner; NULL when unknown or detached                |
+| observed_at     | TIMESTAMPTZ | time of the tool call                                         |
+
+| basis            | meaning                                                         |
+|------------------|-----------------------------------------------------------------|
+| `commit_command` | one per `git commit` call, whether or not it printed a hash      |
+| `commit_banner`  | git's own `[branch hash]` line in that call's output             |
+| `command_output` | any other hash that call printed                                |
+
+`repo`, `pr_number` and `pr_action`, and the `check_runs` table, exist but are
+not filled in yet. A forked session repeats its parent's rows, so count distinct
+hashes across sessions.
+
+### `evidence_state`
+`conversation_id` and the `extractor_version` that examined it. A conversation
+with a row here and none in `git_evidence` was examined and had no commits.
+`chatstrata doctor` counts conversations that are missing or outdated;
+`chatstrata rebuild` fills them in.
 
 ## Observation-log projection tables (v5, v6 redaction flag)
 

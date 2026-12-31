@@ -144,6 +144,14 @@ func runDoctor(e *env, args []string) error {
 		}
 	}
 
+	stale, err := s.StaleEvidence(e.ctx)
+	if err != nil {
+		return err
+	}
+	if stale > 0 {
+		_, _ = fmt.Fprintf(e.stdout, "  ℹ %d conversations have missing or outdated git evidence; run `chatstrata rebuild` to fill it in\n", stale)
+	}
+
 	n, err := checkSources(e, s)
 	if err != nil {
 		return err

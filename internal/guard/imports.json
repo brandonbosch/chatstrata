@@ -21,6 +21,11 @@
     "internal/diag": {
       "may_use": []
     },
+    "internal/evidence": {
+      "may_use": [
+        "internal/model"
+      ]
+    },
     "internal/golden": {
       "may_use": [
         "internal/store"
@@ -46,6 +51,7 @@
     },
     "internal/project": {
       "may_use": [
+        "internal/evidence",
         "internal/label",
         "internal/model",
         "internal/obslog",
@@ -105,6 +111,7 @@
     },
     "internal/store": {
       "may_use": [
+        "internal/evidence",
         "internal/jsonwrite",
         "internal/model",
         "internal/obslog",

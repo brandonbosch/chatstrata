@@ -37,6 +37,8 @@ Key tables:
 - tool_calls (VIEW): call_id, tool_name, input, conversation_id, project, created_at
 - sources: id, name
 - attachments: id, message_id, filename, mime_type
+- git_evidence: git commit calls and the hashes they printed, as recorded in the
+  transcript; candidates only, not checked against a repository
 - divergences: conversations whose devices saw different continuations
 
 Full-text search (BM25):

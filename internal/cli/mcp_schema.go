@@ -93,6 +93,8 @@ func (a archiveReader) schema(ctx context.Context) (string, error) {
 - tool_calls is a VIEW over content_blocks WHERE type = 'tool_use'
 - labels.target_id -> conversations.id (conversation), messages.id (message), or content_blocks.id (tool_call)
 - labels.run_id -> label_runs.id
+- git_evidence.conversation_id -> conversations.id
+- git_evidence.block_id -> content_blocks.id (the tool_use that ran git commit)
 
 ## Full-Text Search (BM25)
 Use: fts_main_content_blocks.match_bm25(cb.id, 'your search terms')
