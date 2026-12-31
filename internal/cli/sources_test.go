@@ -19,7 +19,7 @@ func TestIncrementalIngestSeesDatabaseChangesWithoutMtime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := sql.Open("sqlite3", dbPath)
+	src, err := sql.Open("sqlite3", "file:"+dbPath+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestSnapshotSourceFollowsRewrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := sql.Open("sqlite3", dbPath)
+	src, err := sql.Open("sqlite3", "file:"+dbPath+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -137,7 +137,7 @@ func buildDatabases(t *testing.T, work string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		db, err := sql.Open("sqlite3", strings.TrimSuffix(dump, ".sql")+".db")
+		db, err := sql.Open("sqlite3", "file:"+strings.TrimSuffix(dump, ".sql")+".db"+"?_pragma=foreign_keys(0)")
 		if err != nil {
 			t.Fatal(err)
 		}
