@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix messages going missing from the archive when a run crashed or failed
+  after indexing a log segment. Unfinished conversations are now remembered
+  and retried, and `doctor` reports them (ADR 0014, migration 0011). Run
+  `chatstrata rebuild` once to recover anything skipped before this version.
 - Record git commit evidence from transcripts: every `git commit` call and the
   hashes it printed, in the new `git_evidence` table (ADR 0012, migration 0010).
   New and changed conversations are covered automatically; run `chatstrata

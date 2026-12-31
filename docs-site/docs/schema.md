@@ -173,7 +173,10 @@ with a row here and none in `git_evidence` was examined and had no commits.
   segment/position provenance. `redacted` marks content rewritten by
   `redact purge --hard`; the collector re-applies the policy to future source
   bytes for those conversations.
-- `indexed_segments`: segments already projected; rebuild derives this again.
+- `indexed_segments`: segments already indexed; rebuild derives this again.
+- `pending_projections` (v11): conversations with indexed observations that
+  aren't fully projected yet, normally empty between runs. `chatstrata doctor`
+  reports any that remain.
 - `collector_state`: this device's last logged length, hash, and mtime per
   source/scope/locator. A rebuild can reconstruct content without this cache.
 - `divergences`: fork and branch message IDs plus device provenance when

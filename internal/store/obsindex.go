@@ -38,11 +38,11 @@ func (s *Store) IndexedSegments(ctx context.Context) (map[string]struct{}, error
 
 // IndexSegment records a segment's observations and marks the segment read,
 // in one transaction. Observations already indexed (the same device and
-// sequence number delivered twice) are ignored. It returns the keys of the
-// conversations that gained observations.
-func (s *Store) IndexSegment(ctx context.Context, segment string, obs []IndexedObservation) (keys []obslog.Key, err error) {
+// sequence number delivered twice) are ignored. Conversations that gained
+// observations are added to PendingProjections in the same transaction.
+func (s *Store) IndexSegment(ctx context.Context, segment string, obs []IndexedObservation) (err error) {
 	if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
-		return nil, err
+		return err
 	}
 	defer func() {
 		if err != nil {
@@ -55,7 +55,7 @@ func (s *Store) IndexSegment(ctx context.Context, segment string, obs []IndexedO
 			content_sha256, observed_at, path, project_hint, legacy, redacted, segment, position
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	defer func() { _ = stmt.Close() }()
 	seen := map[obslog.Key]bool{}
@@ -64,18 +64,26 @@ func (s *Store) IndexSegment(ctx context.Context, segment string, obs []IndexedO
 			o.Offset, o.Length, nullIfEmpty(o.SHA256), o.ObservedAt.UTC(), nullIfEmpty(o.Path),
 			nullIfEmpty(o.ProjectHint), o.Legacy, o.Redacted, o.Location.Segment, o.Location.Position)
 		if err != nil {
-			return nil, fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
+			return fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
 		}
-		if n, _ := res.RowsAffected(); n > 0 && !seen[o.Key()] {
+		n, err := res.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
+		}
+		if n > 0 && !seen[o.Key()] {
 			seen[o.Key()] = true
-			keys = append(keys, o.Key())
+			if _, err := s.conn.ExecContext(ctx, `
+				INSERT OR IGNORE INTO pending_projections (source_id, scope, locator) VALUES (?, ?, ?)`,
+				o.Source, o.Scope, o.Locator); err != nil {
+				return fmt.Errorf("mark %s %s for projection: %w", o.Source, o.Locator, err)
+			}
 		}
 	}
 	if _, err = s.conn.ExecContext(ctx, `INSERT OR IGNORE INTO indexed_segments (segment) VALUES (?)`, segment); err != nil {
-		return nil, err
+		return err
 	}
 	_, err = s.conn.ExecContext(ctx, "COMMIT")
-	return keys, err
+	return err
 }
 
 // ObservationsFor returns a conversation's indexed observations, ordered by

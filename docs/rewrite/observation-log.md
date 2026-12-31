@@ -101,6 +101,12 @@ projection ignores.
 
 ## Projecting
 
+Indexing a segment also adds the conversations it touches to
+`pending_projections`, in the same transaction. A conversation is removed once
+it has been projected and the redaction overlay and labels are replayed. If a
+run crashes or a conversation fails, it is projected again on the next run
+([ADR 0014](../adr/0014-retry-unfinished-projections.md)).
+
 The projection of a conversation depends only on the set of its observations,
 never on arrival order or wall clocks:
 
