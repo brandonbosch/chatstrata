@@ -107,7 +107,6 @@ it (ADR 0005), so the engine can change without converting any data.
 
 ## Consequences
 
-- @MEASURED@
 - Upgrading needs disk space for a second database until the user deletes the
   old `.duckdb` file.
 - After the upgrade each source file is read whole once, as after any rebuild.
