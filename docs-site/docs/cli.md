@@ -53,16 +53,18 @@ compatible either way.
 
 ## Debugging daemon memory
 
-`chatstrata daemon` opens the archive once per run, collects, projects, then
-closes it before syncing. When its RSS grows, these flags show which phase
-holds the memory:
+`chatstrata daemon` is a small timer. It starts `chatstrata daemon --once` for
+each run and waits for it to exit, so nothing a run allocates is held between
+runs. During a run you'll see two `chatstrata` processes. The one doing the
+work closes the archive before syncing. These flags show which phase of a run
+uses the memory:
 
 | Flag | Effect |
 |---|---|
 | `--once` | Run one collect-and-sync cycle and exit, so you can reproduce in the foreground. |
 | `--debug` | Log Go heap, peak RSS and DuckDB's own memory at each phase. |
 | `--profile-dir DIR` | Write a Go heap profile at each phase boundary (`heap-<phase>-*.pprof`). |
-| `--pprof 127.0.0.1:6060` | Serve `/debug/pprof/` for a live capture during a cycle. |
+| `--pprof 127.0.0.1:6060` | Serve `/debug/pprof/` for a live capture. It is only up while a run is in progress. |
 | `--memory-limit SIZE` | Cap the daemon's DuckDB memory, e.g. `512MB`; without it DuckDB uses about 80% of RAM. |
 | `--raw-events` | Keep the projection's `raw_events` table populated (`schedule install --raw-events`). |
 
@@ -75,8 +77,8 @@ The daemon does not rebuild the full-text index inside its capped process. When
 the index needs a rebuild the debug `project` line shows `fts_deferred=true`;
 pending blocks are still matched by `search`'s substring fallback. Run
 `chatstrata reindex` in a separate process to refresh full-text ranking. A
-fatal DuckDB error makes the daemon exit so launchd or systemd restarts it with
-a clean engine.
+failed run is logged as `run failed: ...`, and the next one starts in a new
+process.
 
 Inspect a profile with:
 
@@ -85,7 +87,7 @@ go tool pprof -top -sample_index=inuse_space heap-project-*.pprof
 ```
 
 `ps` RSS counts the Go heap, DuckDB's native allocations and retained pages.
-The debug line separates them: `go heap` is Go, `maxrss` is the process peak,
+The debug line separates them: `go heap` is Go, `maxrss` is that run's peak,
 and `duckdb` is the engine's own account by tag. Without a limit the
 daemon's DuckDB may use about 80% of physical memory; `--memory-limit 512MB` (or
 `CHATSTRATA_DUCKDB_MEMORY_LIMIT=512MB`) caps it, and large operators then spill

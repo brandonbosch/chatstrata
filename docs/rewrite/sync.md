@@ -61,7 +61,8 @@ On Linux the service runs while you're logged in unless you `loginctl
 enable-linger`. `chatstrata daemon` still runs in the foreground for other
 service managers.
 
-The daemon opens the archive only during each run, so `query`, `search` and
+The daemon starts a separate process for each run, and only that process opens
+the archive (ADR 0015), so `query`, `search` and
 the other commands work in between. If the relay is unreachable, devices
 keep collecting and catch up on the next run.
 
@@ -205,7 +206,7 @@ binary:
    the periodic collect+sync loop has none.
    **Fixed:** `TestDaemonRunsCollectAndSync` runs real daemon cycles on two
    devices (collecting from `~/.claude/projects` and syncing through a relay)
-   and checks they converge; `TestDaemonStopsOnInterrupt` checks the loop
+   and checks they converge; `TestDaemonRunsCyclesInChildProcesses` checks the loop
    exits cleanly.
 
 ### Running the cross-tailscale test

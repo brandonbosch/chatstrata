@@ -311,26 +311,6 @@ func TestDaemonReleasesArchiveWhileRelayWaits(t *testing.T) {
 	}
 }
 
-func TestDaemonStopsOnInterrupt(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan int)
-	go func() {
-		var out bytes.Buffer
-		done <- Run(ctx, []string{"daemon", "--interval", "1h", "--db", filepath.Join(t.TempDir(), "a.duckdb")}, &out, &out)
-	}()
-	time.Sleep(500 * time.Millisecond)
-	cancel()
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Errorf("daemon exited %d", code)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("daemon didn't stop on interrupt")
-	}
-}
-
 // Content that arrives by sync is searchable straight away, without a
 // manual reindex, when the FTS extension is installed.
 func TestSearchFindsSyncedContentWithoutReindex(t *testing.T) {
