@@ -109,6 +109,9 @@
         "internal/pystr"
       ]
     },
+    "internal/sqlfunc": {
+      "may_use": []
+    },
     "internal/store": {
       "may_use": [
         "internal/evidence",
