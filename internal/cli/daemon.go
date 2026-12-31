@@ -152,7 +152,7 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 	}
 	phase("collect", start, a.store)
 
-	pending, err := a.proj.HasPendingSegments(e.ctx)
+	pending, err := a.proj.HasPending(e.ctx)
 	if err != nil {
 		return err
 	}

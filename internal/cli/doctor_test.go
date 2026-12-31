@@ -61,6 +61,23 @@ func TestDoctorChecksSources(t *testing.T) {
 	if out := run(t, "doctor", "--db", db); !strings.Contains(out, "All checks passed") {
 		t.Errorf("healthy archive:\n%s", out)
 	}
+	// A conversation an interrupted run indexed but never saved.
+	setPending := func(stmt string) {
+		t.Helper()
+		s, err := store.Open(context.Background(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = s.Close() }()
+		if _, err := s.Conn().ExecContext(context.Background(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPending(`INSERT INTO pending_projections VALUES ('claude_code', '', 'unsaved')`)
+	if out := run(t, "doctor", "--db", db); !strings.Contains(out, "1 conversations have logged content that isn't in the archive yet") {
+		t.Errorf("unfinished conversation not reported:\n%s", out)
+	}
+	setPending(`DELETE FROM pending_projections`)
 
 	// A persistent read-only connection can stall the daemon while doctor
 	// still reads the archive. Changed and newly created local sessions must

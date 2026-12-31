@@ -32,9 +32,13 @@ type Stats struct {
 	FTSDeferred bool
 }
 
-// HasPendingSegments reports whether any segment in the log hasn't been
-// indexed yet, without reading or projecting it.
-func (p *Projector) HasPendingSegments(ctx context.Context) (bool, error) {
+// HasPending reports whether CatchUp has work: a segment in the log that hasn't
+// been indexed yet, or a conversation an earlier run indexed but didn't
+// finish projecting.
+func (p *Projector) HasPending(ctx context.Context) (bool, error) {
+	if n, err := p.Store.CountPendingProjections(ctx); err != nil || n > 0 {
+		return n > 0, err
+	}
 	indexed, err := p.Store.IndexedSegments(ctx)
 	if err != nil {
 		return false, err
@@ -60,7 +64,9 @@ func (p *Projector) HasPendingSegments(ctx context.Context) (bool, error) {
 // CatchUp indexes every segment the archive hasn't seen yet, from any device,
 // and re-projects the conversations they touch. It is how the archive
 // recovers from a crash between writing the log and updating the
-// projection, and how segments from other devices are applied.
+// projection, and how segments from other devices are applied. Conversations
+// an earlier run left unfinished are projected too, and one that fails stays
+// pending for the next run (ADR 0014).
 //
 // With ownState set it also recomputes this device's collector state from the
 // log, which a freshly rebuilt archive needs so the collector doesn't log
@@ -75,8 +81,6 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 	if err != nil {
 		return stats, err
 	}
-	var affected []obslog.Key
-	seen := map[obslog.Key]bool{}
 	for _, device := range devices {
 		segs, err := p.Log.Segments(device)
 		if err != nil {
@@ -108,21 +112,19 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			if err != nil {
 				return stats, err
 			}
-			keys, err := p.Store.IndexSegment(ctx, seg.Path, rows)
-			if err != nil {
+			if err := p.Store.IndexSegment(ctx, seg.Path, rows); err != nil {
 				return stats, err
 			}
 			indexed[seg.Path] = struct{}{}
 			stats.Segments++
-			for _, k := range keys {
-				if !seen[k] {
-					seen[k] = true
-					affected = append(affected, k)
-				}
-			}
 		}
 	}
 
+	affected, err := p.Store.PendingProjections(ctx)
+	if err != nil {
+		return stats, fmt.Errorf("list pending conversations: %w", err)
+	}
+	finished := make([]obslog.Key, 0, len(affected))
 	for _, key := range affected {
 		if err := ctx.Err(); err != nil {
 			return stats, err
@@ -138,6 +140,7 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 			_, _ = fmt.Fprintf(errs, "  ! failed to project %s %s: %s\n", key.Source, key.Locator, err)
 			continue
 		}
+		finished = append(finished, key)
 		switch outcome {
 		case Stored:
 			stats.Stored++
@@ -178,6 +181,12 @@ func (p *Projector) CatchUp(ctx context.Context, ownState bool, errs io.Writer) 
 				return stats, fmt.Errorf("checkpoint after labels: %w", err)
 			}
 		}
+	}
+
+	// Only now are these conversations done: clearing them before the overlay
+	// is replayed could leave original text visible after a crash.
+	if err := p.Store.ClearPendingProjections(ctx, finished); err != nil {
+		return stats, err
 	}
 
 	// Keep the search index in step. DuckDB rebuilds it whole, so it's

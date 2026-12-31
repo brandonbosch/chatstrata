@@ -152,6 +152,15 @@ func runDoctor(e *env, args []string) error {
 		_, _ = fmt.Fprintf(e.stdout, "  ℹ %d conversations have missing or outdated git evidence; run `chatstrata rebuild` to fill it in\n", stale)
 	}
 
+	unsaved, err := s.CountPendingProjections(e.ctx)
+	if err != nil {
+		return err
+	}
+	if unsaved > 0 {
+		_, _ = fmt.Fprintf(e.stdout, "  ⚠ %d conversations have logged content that isn't in the archive yet; the next collection retries them. If this doesn't clear, run `chatstrata rebuild`\n", unsaved)
+		issues++
+	}
+
 	n, err := checkSources(e, s)
 	if err != nil {
 		return err

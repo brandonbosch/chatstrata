@@ -10,7 +10,7 @@ import (
 	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
-func TestHasPendingSegmentsThenCatchUp(t *testing.T) {
+func TestHasPendingThenCatchUp(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	s, err := store.Open(ctx, filepath.Join(dir, "a.duckdb"))
@@ -24,7 +24,7 @@ func TestHasPendingSegmentsThenCatchUp(t *testing.T) {
 	}
 	p := &Projector{Store: s, Log: l}
 
-	pending, err := p.HasPendingSegments(ctx)
+	pending, err := p.HasPending(ctx)
 	if err != nil || pending {
 		t.Fatalf("empty log pending=%v err=%v, want false", pending, err)
 	}
@@ -33,14 +33,14 @@ func TestHasPendingSegmentsThenCatchUp(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	pending, err = p.HasPendingSegments(ctx)
+	pending, err = p.HasPending(ctx)
 	if err != nil || !pending {
 		t.Fatalf("after append pending=%v err=%v, want true", pending, err)
 	}
 	if _, err := p.CatchUp(ctx, false, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	pending, err = p.HasPendingSegments(ctx)
+	pending, err = p.HasPending(ctx)
 	if err != nil || pending {
 		t.Fatalf("after catch-up pending=%v err=%v, want false", pending, err)
 	}
