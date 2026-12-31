@@ -29,3 +29,9 @@ func tryLock(path string) (f *os.File, held bool, err error) {
 	}
 	return os.NewFile(uintptr(h), path), false, nil
 }
+
+// excludeOlder is for Unix, where the earlier versions' DuckDB lock can be
+// seen; on Windows it does nothing.
+func excludeOlder(string) (f *os.File, held bool, pid int, err error) {
+	return nil, false, 0, nil
+}

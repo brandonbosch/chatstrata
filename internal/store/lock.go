@@ -24,6 +24,8 @@ var ErrBusy = errors.New("the archive is being written by another chatstrata pro
 type Lock struct {
 	db string
 	f  *os.File
+	// older keeps an earlier version from opening its DuckDB file meanwhile.
+	older *os.File
 }
 
 // LockHolder is what the holder of a lock wrote into the lock file.
@@ -57,14 +59,25 @@ func AcquireLock(ctx context.Context, dbPath string, wait time.Duration) (*Lock,
 		if err != nil {
 			return nil, fmt.Errorf("lock %s: %w", path, err)
 		}
-		if !held {
-			l := &Lock{db: dbPath, f: f}
-			l.describe()
-			return l, nil
+		var holder string
+		if held {
+			holder = fmt.Sprintf("%s holds %s", Holder(dbPath), path)
+		} else {
+			older, olderHeld, pid, err := excludeOlder(dbPath)
+			if err != nil {
+				_ = f.Close()
+				return nil, fmt.Errorf("lock %s: %w", dbPath, err)
+			}
+			if !olderHeld {
+				l := &Lock{db: dbPath, f: f, older: older}
+				l.describe()
+				return l, nil
+			}
+			_ = f.Close()
+			holder = fmt.Sprintf("an earlier chatstrata version (pid %d) has %s open", pid, sibling(dbPath, ".duckdb"))
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("%w: %s holds %s. Wait for it to finish and try again",
-				ErrBusy, Holder(dbPath), path)
+			return nil, fmt.Errorf("%w: %s. Wait for it to finish and try again", ErrBusy, holder)
 		}
 		select {
 		case <-ctx.Done():
@@ -101,6 +114,10 @@ func (l *Lock) Release() {
 		_ = l.f.Truncate(0)
 		_ = l.f.Close()
 		l.f = nil
+	}
+	if l.older != nil {
+		_ = l.older.Close()
+		l.older = nil
 	}
 }
 

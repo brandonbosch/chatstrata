@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/ncruces/go-sqlite3"
 )
 
 // installWait is how long Install waits for readers of the archive it
@@ -57,15 +59,18 @@ func Install(ctx context.Context, lock *Lock, src string) error {
 	// A file that isn't a database, such as an empty or damaged one, has no
 	// log to fold in: whatever is beside it must not apply to the new file.
 	if ok, err := checkFile(dst); err == nil && ok {
-		if err := leaveWAL(ctx, dst); err != nil {
-			return fmt.Errorf("replace %s: %w. The new archive was kept at %s; close what is reading the archive (queries, MCP sessions, notebooks) and run `chatstrata rebuild` again", dst, err, src)
-		}
-	} else {
-		for _, suffix := range sidecars {
-			if err := os.Remove(dst + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+		err := leaveWAL(ctx, dst)
+		switch {
+		case errors.Is(err, sqlite3.CORRUPT) || errors.Is(err, sqlite3.NOTADB):
+			// Replacing a damaged database is what rebuild is for.
+			if err := removeSidecars(dst); err != nil {
 				return err
 			}
+		case err != nil:
+			return fmt.Errorf("replace %s: %w. The new archive was kept at %s; close what is reading the archive (queries, MCP sessions, notebooks) and run `chatstrata rebuild` again", dst, err, src)
 		}
+	} else if err := removeSidecars(dst); err != nil {
+		return err
 	}
 	for attempt := 0; ; attempt++ {
 		err = os.Rename(src, dst)
@@ -79,6 +84,16 @@ func Install(ctx context.Context, lock *Lock, src string) error {
 		return fmt.Errorf("replace %s: %w. The new archive was kept at %s", dst, err, src)
 	}
 	_ = syncFile(filepath.Dir(dst))
+	return nil
+}
+
+// removeSidecars deletes what would otherwise be read with a new file at path.
+func removeSidecars(path string) error {
+	for _, suffix := range sidecars {
+		if err := os.Remove(path + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	return nil
 }
 
