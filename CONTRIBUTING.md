@@ -5,20 +5,16 @@ final source is preserved at `python-final`. New work belongs in Go.
 
 ## Development setup
 
-Install Go at the version specified in `go.mod` and a C compiler. DuckDB uses CGo.
+Install Go at the version specified in `go.mod`. No C compiler is needed.
 
 ```sh
 git clone https://github.com/brandonbosch/chatstrata.git
 cd chatstrata
-go build -o bin/chatstrata ./cmd/chatstrata
-go test ./...
-go vet ./...
-gofmt -l .
+./scripts/check.sh   # gofmt, vet, tests, build
 ```
 
-Source builds use substring search unless you install or bundle the full-text
-extension. See the [release procedure](docs/rewrite/release.md) for a build
-with the signed extension embedded and its smoke checks.
+CI runs the same script. `./scripts/check.sh --full` adds lint, a build of every
+release target and a release smoke test.
 
 ## Add a source adapter
 
@@ -30,7 +26,7 @@ Follow the [adapter guide](docs/adapter-guide.md).
    `spec/golden/cases.json`. Never commit private transcripts.
 4. Generate the expected output with
    `go test ./internal/golden -run TestGolden/YOUR_CASE -update` and review it.
-5. Run `go test ./...`. Include legacy-import coverage when the source existed
+5. Run `go test ./...`. Include legacy `raw_events` coverage when the source existed
    in Python.
 
 Reviewers check normalized records, message ordering and parent links,
@@ -43,7 +39,7 @@ rebuild or on another device.
 Schema, adapter-contract, or storage changes need an
 [architecture decision record](docs/adr/) explaining the change. Keep existing
 migration numbers and SQL names compatible. The observation log is the source
-of truth; DuckDB is a rebuildable projection.
+of truth; the SQLite database is a rebuildable projection.
 
 ## Documentation
 
@@ -63,8 +59,7 @@ builds, tests, and releases do not require Python. See the
 
 Contributions can add source adapters, improve collection and recovery, add
 analysis queries, or improve the CLI, MCP, optional device sync, and docs.
-Labeling, automatic redaction, embeddings, and semantic search are outside
-the current v2 release. Discuss substantial additions before implementing them.
+Embeddings and semantic search are outside the current v2 release. Discuss substantial additions before implementing them.
 
 ## Code of conduct
 
