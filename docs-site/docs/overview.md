@@ -16,7 +16,7 @@ unless you send it.
 
 ## Install
 
-On Linux or Apple-silicon macOS, run this once.
+On Linux or macOS, run this once.
 
 ```sh
 curl -fsSL https://chatstrata.sprawlcommons.com/install.sh | sh
@@ -50,7 +50,7 @@ Use `codex` or `claude-desktop` in place of `claude-code` for those clients.
 
 [**Keep secrets out** Redact keys and personal details before text leaves, or scrub the archive.](redaction.md)
 
-[**Bring your old archive** Import a Python-era archive without Python.](migrations.md)
+[**Upgrade** Move from a DuckDB version or a Python-era archive.](migrations.md)
 
 </div>
 
@@ -58,7 +58,7 @@ Use `codex` or `claude-desktop` in place of `claude-code` for those clients.
 
 1. A collector reads each source in place and appends what changed to an
    observation log, `chatstrata-go.log/`. The log is the source of truth.
-2. DuckDB (`chatstrata-go.duckdb`) is a projection of that log, with full-text
+2. SQLite (`chatstrata-go.sqlite`) is a projection of that log, with full-text
    search. `chatstrata rebuild` recreates it at any time, including
    conversations the original tool has since deleted.
 3. Agents connect over MCP, or you use `chatstrata query`. Both are read-only

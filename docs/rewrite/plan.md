@@ -1,5 +1,8 @@
 # chatstrata v2: Go rewrite with multi-device sync
 
+> This is the record of the rewrite. Where it says DuckDB, the database is now
+> SQLite: [ADR 0016](../adr/0016-use-sqlite.md).
+
 **Status:** Go-only (M6); current release procedure in [release.md](release.md)
 **Date:** 2026-10
 **Supersedes:** the earlier "language, sync, and rewrite decision plan" draft

@@ -7,7 +7,8 @@ choices. Code: `internal/obslog`, `internal/project`.
 ## Files
 
 ```
-chatstrata-go.duckdb           the projection (the archive everyone queries)
+chatstrata-go.sqlite           the projection (the archive everyone queries)
+chatstrata-go.lock             held by whatever is writing (ADR 0016)
 chatstrata-go.log/
   identity.json                this device's id and its space id (random, created once)
   space.key, sync.json         optional sync pairing (never logged)
@@ -18,7 +19,7 @@ chatstrata-go.redactions/
 ```
 
 The log sits next to the archive and is named after it, so `--db PATH` picks
-both. It is the source of truth: deleting the `.duckdb` file and running
+both. It is the source of truth: deleting the `.sqlite` file and running
 `chatstrata rebuild` recreates it. Deleting the log loses data.
 
 ## Segments
@@ -141,24 +142,17 @@ device directories.
 ## Commands
 
 - `chatstrata ingest SOURCE`: collect, log, project.
-- `chatstrata rebuild`: build a fresh projection from the log, replay the
-  redaction overlay, and swap it in. The search index is rebuilt with it when
-  the FTS extension is installed. It holds the current archive's write lock
-  throughout, so it refuses while the daemon or another writer has the
-  archive open. The swap checkpoints the old file, renames the new one over
-  it, and only then closes the old connection; it never deletes
-  `<archive>.wal` by path, which could be another process's write-ahead log.
+- `chatstrata rebuild`: build a fresh projection from the log into a separate
+  file, replay the redaction overlay, and rename it into place. It holds the
+  writer lock throughout, so it waits briefly and then refuses while another
+  writer is running. A command that writes does the same by itself when the
+  database is missing and the log has content.
 - `chatstrata redact apply`: scan the projection and append a redaction run;
   the overlay is replayed after every re-ingest and rebuild.
 - `chatstrata redact purge --hard --yes`: redact this device's segments into a
   new log, rebuild the projection, and keep or delete the old plaintext log.
-- `chatstrata import-legacy PYTHON_ARCHIVE`: log each conversation of a
-  Python-era archive as a legacy snapshot, so history whose transcripts are
-  gone survives. Re-running it skips what was already imported. Every Python
-  adapter has a Go port, so all of it projects; OpenCode conversations
-  imported this way have no title (Python kept the session row only in its
-  `conversations` table), unless the live database supplies one. Sources the
-  Go version doesn't know stay in the log only.
+- `import-legacy` was removed with DuckDB (ADR 0016); run it with 2.1.1. What
+  it logged as legacy snapshots stays in the log and projects as before.
 
 ## Not yet
 

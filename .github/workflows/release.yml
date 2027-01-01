@@ -15,15 +15,45 @@ permissions:
 
 jobs:
   build:
-    # DuckDB needs CGo, so each target builds on its own native runner.
-    # Linux builds on the oldest supported runner for a lower glibc floor.
+    # The binary is pure Go, so one runner cross-compiles every platform.
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Build and package
+        run: |
+          mkdir assets
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            name="chatstrata_${TAG#v}_${target%/*}_${target#*/}"
+            mkdir "$name"
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath \
+              -ldflags "-s -w -X github.com/brandonbosch/chatstrata/v2/internal/cli.Version=${TAG#v}" \
+              -o "$name/chatstrata" ./cmd/chatstrata
+            cp LICENSE "$name/"
+            tar -czf "assets/$name.tar.gz" "$name"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets
+          path: assets/
+
+  verify:
+    # Run the tests, and the exact binary to be published, on each platform.
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-22.04, os: linux, arch: amd64 }
-          - { runner: ubuntu-22.04-arm, os: linux, arch: arm64 }
-          - { runner: macos-latest, os: darwin, arch: arm64 }
+          - { runner: ubuntu-latest, platform: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, platform: linux_arm64 }
+          - { runner: macos-15-intel, platform: darwin_amd64 }
+          - { runner: macos-latest, platform: darwin_arm64 }
     runs-on: ${{ matrix.runner }}
     env:
       TAG: ${{ inputs.tag || github.ref_name }}
@@ -34,31 +64,20 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: Fetch DuckDB's fts extension for this platform
-        run: go run ./internal/tools/fetchfts
       - name: Test
-        run: go test -tags fts_embed ./...
-      - name: Build
-        run: |
-          go build -trimpath -tags fts_embed \
-            -ldflags "-s -w -X github.com/brandonbosch/chatstrata/v2/internal/cli.Version=${TAG#v}" \
-            -o dist/chatstrata ./cmd/chatstrata
-      - name: Smoke test
-        run: scripts/smoke-release.sh dist/chatstrata
-      - name: Package
-        run: |
-          name="chatstrata_${TAG#v}_${{ matrix.os }}_${{ matrix.arch }}"
-          mkdir "$name"
-          cp dist/chatstrata LICENSE "$name/"
-          tar -czf "$name.tar.gz" "$name"
-          echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@v4
+        run: go test ./...
+      - uses: actions/download-artifact@v4
         with:
-          name: ${{ env.ASSET }}
-          path: ${{ env.ASSET }}
+          name: assets
+          path: assets
+      - name: Smoke test the release binary
+        run: |
+          name="chatstrata_${TAG#v}_${{ matrix.platform }}"
+          tar -xzf "assets/$name.tar.gz" -C "$RUNNER_TEMP"
+          scripts/smoke-release.sh "$RUNNER_TEMP/$name/chatstrata"
 
   release:
-    needs: build
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -68,11 +87,11 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: assets
           path: assets
-          merge-multiple: true
       - name: Checksums
         working-directory: assets
-        run: sha256sum *.tar.gz > checksums.txt && cat checksums.txt
+        run: sha256sum -- *.tar.gz > checksums.txt && cat checksums.txt
       - name: Publish the GitHub release
         run: |
           # Release candidates (v2.0.0-rc.1) are marked pre-release.

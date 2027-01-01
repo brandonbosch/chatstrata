@@ -129,7 +129,7 @@ chatstrata redact purge --hard --yes  # rewrite local observation segments
 
 `redact apply` scans `content_blocks.text`, `content_blocks.payload`,
 `raw_events.payload`, and `conversations.title`; it writes an immutable run
-under `chatstrata-go.redactions/runs/` and applies it to DuckDB. Records store
+under `chatstrata-go.redactions/runs/` and applies it to the database. Records store
 the target, a hash of the input text, and payload-free spans. The overlay is
 replayed after every re-ingest and `rebuild`, and `redaction_runs` /
 `redactions` mirror it for SQL audit.

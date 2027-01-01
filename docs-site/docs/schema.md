@@ -1,10 +1,14 @@
 # Schema
 
-**Schema version:** 10
+**Schema version:** 12 (SQLite, [ADR 0016](https://github.com/brandonbosch/chatstrata/blob/main/docs/adr/0016-use-sqlite.md))
 
 chatstrata stores conversations in a normalized form designed to be source-agnostic.
 The same tables hold Claude Code sessions, Codex CLI sessions, and claude.ai
 exports. ChatGPT web exports are not currently supported.
+
+The database is SQLite. Timestamps are UTC text in one fixed-width form,
+`2026-03-14 10:00:05.000000Z`, so text order is time order. JSON columns are
+text; read them with `->` and `->>`.
 
 ## Versioning
 
@@ -13,7 +17,10 @@ exports. ChatGPT web exports are not currently supported.
 2. A migration script.
 3. A version bump.
 
-Adapters implement `model.Source`; migrations are embedded from `internal/store/migrations/`. Existing table and column names remain compatible with saved SQL.
+Adapters implement `model.Source`; migrations are embedded from
+`internal/store/migrations/`. The SQLite baseline is version 12; the version
+numbers below say when a feature first appeared. Existing table and column names
+remain compatible with saved SQL.
 
 ## Tables
 
@@ -22,11 +29,11 @@ One row per ingested source.
 
 | column          | type          | notes                                          |
 |-----------------|---------------|------------------------------------------------|
-| id              | VARCHAR PK    | stable adapter name (e.g. `claude_code`)       |
-| name            | VARCHAR       | display name                                   |
-| adapter_version | VARCHAR       | version of the adapter that ingested data      |
-| first_seen      | TIMESTAMPTZ   |                                                |
-| last_ingested   | TIMESTAMPTZ   |                                                |
+| id              | TEXT PK       | stable adapter name (e.g. `claude_code`)       |
+| name            | TEXT          | display name                                   |
+| adapter_version | TEXT          | version of the adapter that ingested data      |
+| first_seen      | TIMESTAMP     |                                                |
+| last_ingested   | TIMESTAMP     |                                                |
 | config          | JSON          | snapshot of adapter config used                |
 
 ### `conversations`
@@ -34,18 +41,18 @@ One row per conversation/session/thread.
 
 | column            | type        | notes                                                       |
 |-------------------|-------------|-------------------------------------------------------------|
-| id                | VARCHAR PK  | deterministic chatstrata ID                                 |
-| source_id         | VARCHAR FK  | -> sources.id                                               |
-| source_native_id  | VARCHAR     | source conversation identifier                              |
-| title             | VARCHAR     | summary or fallback to first user turn                      |
-| project           | VARCHAR     | cwd / workspace / project, if applicable                    |
-| started_at        | TIMESTAMPTZ |                                                             |
-| ended_at          | TIMESTAMPTZ |                                                             |
+| id                | TEXT PK     | deterministic chatstrata ID                                 |
+| source_id         | TEXT FK     | -> sources.id                                               |
+| source_native_id  | TEXT        | source conversation identifier                              |
+| title             | TEXT        | summary or fallback to first user turn                      |
+| project           | TEXT        | cwd / workspace / project, if applicable                    |
+| started_at        | TIMESTAMP   |                                                             |
+| ended_at          | TIMESTAMP   |                                                             |
 | message_count     | INTEGER     |                                                             |
-| content_hash      | VARCHAR     | sha256 of concatenated content, for dedup                   |
-| raw_path          | VARCHAR     | where the source data lives on disk                         |
+| content_hash      | TEXT        | sha256 of concatenated content, for dedup                   |
+| raw_path          | TEXT        | where the source data lives on disk                         |
 | metadata          | JSON        | source-specific extras                                      |
-| ingested_at       | TIMESTAMPTZ |                                                             |
+| ingested_at       | TIMESTAMP   |                                                             |
 
 `UNIQUE (source_id, source_native_id)` enforces idempotency.
 
@@ -54,13 +61,13 @@ One row per turn.
 
 | column                 | type        | notes                                                |
 |------------------------|-------------|------------------------------------------------------|
-| id                     | VARCHAR PK  | deterministic chatstrata ID                           |
-| conversation_id        | VARCHAR FK  |                                                      |
-| source_native_id       | VARCHAR     | source-assigned id (uuid for Claude Code)            |
-| parent_message_id      | VARCHAR     | for tree-shaped histories (ChatGPT branches)         |
-| role                   | VARCHAR     | user / assistant / system / tool                     |
-| model                  | VARCHAR     | model name when present                              |
-| created_at             | TIMESTAMPTZ |                                                      |
+| id                     | TEXT PK     | deterministic chatstrata ID                           |
+| conversation_id        | TEXT FK     |                                                      |
+| source_native_id       | TEXT        | source-assigned id (uuid for Claude Code)            |
+| parent_message_id      | TEXT        | for tree-shaped histories (ChatGPT branches)         |
+| role                   | TEXT        | user / assistant / system / tool                     |
+| model                  | TEXT        | model name when present                              |
+| created_at             | TIMESTAMP   |                                                      |
 | sequence_index         | INTEGER     | order within the conversation                        |
 | metadata               | JSON        |                                                      |
 
@@ -69,18 +76,29 @@ One row per content unit inside a message. This is where the data lives.
 
 | column         | type    | notes                                                                  |
 |----------------|---------|------------------------------------------------------------------------|
-| id             | VARCHAR PK |                                                                     |
-| message_id     | VARCHAR |                                                                        |
+| id             | TEXT PK    |                                                                     |
+| message_id     | TEXT    |                                                                        |
 | block_index    | INTEGER | order within message                                                   |
-| type           | VARCHAR | text / tool_use / tool_result / thinking / image / attachment          |
-| text           | TEXT    | populated for text and thinking                                        |
-| tool_name      | VARCHAR | for tool_use                                                           |
-| tool_use_id    | VARCHAR | ties tool_use to its tool_result                                       |
+| type           | TEXT    | text / tool_use / tool_result / thinking / image / attachment          |
+| text           | TEXT    | text, thinking and tool output                                         |
+| tool_name      | TEXT    | for tool_use                                                           |
+| tool_use_id    | TEXT    | ties tool_use to its tool_result                                       |
 | payload        | JSON    | type-specific structured data (tool input, image source, etc.)         |
+| block_rowid    | INTEGER | last column; the key `search_index` refers to                          |
+
+For `tool_use` blocks the arguments are under `payload->'input'`. A
+`tool_result` block has the output in `text`.
+
+### `search_index`
+FTS5 full-text index over `content_blocks.text`, kept current by triggers:
+`JOIN content_blocks cb ON cb.block_rowid = search_index.rowid ... WHERE
+search_index MATCH 'words' ORDER BY rank`. Words are stemmed and numbers are
+kept.
 
 ### `tool_calls` (view)
 Convenience view exposing every `tool_use` block as a row with its conversation
-and project context. Use this for "every bash command I ran via Claude Code" queries.
+and project context. Its `input` column is the block's `payload`. Use it for
+"every bash command I ran via Claude Code" queries.
 
 ### `attachments`
 File attachments referenced from messages.
@@ -104,20 +122,20 @@ Labels from the Python application are not migrated.
 
 | column         | type        | notes                                                    |
 |----------------|-------------|----------------------------------------------------------|
-| pack           | VARCHAR     | question pack name (e.g. `tool-failures`)                |
-| target_kind    | VARCHAR     | `conversation` / `message` / `tool_call`                 |
-| target_id      | VARCHAR     | `conversations.id`, `messages.id` or `content_blocks.id` |
-| question       | VARCHAR     | question id within the pack                              |
-| answer_type    | VARCHAR     | `noul` / `choice` / `score`                              |
-| value          | DOUBLE      | noul probability, or score expectation (0 = first criterion) |
-| choice         | VARCHAR     | chosen option for choice answers                         |
-| confidence     | DOUBLE      | choice/score confidence; NULL for noul                   |
+| pack           | TEXT        | question pack name (e.g. `tool-failures`)                |
+| target_kind    | TEXT        | `conversation` / `message` / `tool_call`                 |
+| target_id      | TEXT        | `conversations.id`, `messages.id` or `content_blocks.id` |
+| question       | TEXT        | question id within the pack                              |
+| answer_type    | TEXT        | `noul` / `choice` / `score`                              |
+| value          | REAL        | noul probability, or score expectation (0 = first criterion) |
+| choice         | TEXT        | chosen option for choice answers                         |
+| confidence     | REAL        | choice/score confidence; NULL for noul                   |
 | probabilities  | JSON        | full distribution for choice/score                       |
-| pack_version   | VARCHAR     | hash of the pack's questions; stale labels are re-run    |
-| model          | VARCHAR     | versioned model id that answered                        |
-| run_id         | VARCHAR     | -> label_runs.id                                         |
-| created_at     | TIMESTAMPTZ |                                                          |
-| target_fingerprint | VARCHAR | conversation content hash when labeled (v7); a change triggers re-labeling |
+| pack_version   | TEXT        | hash of the pack's questions; stale labels are re-run    |
+| model          | TEXT        | versioned model id that answered                        |
+| run_id         | TEXT        | -> label_runs.id                                         |
+| created_at     | TIMESTAMP   |                                                          |
+| target_fingerprint | TEXT    | conversation content hash when labeled (v7); a change triggers re-labeling |
 
 Primary key `(pack, target_id, question)`.
 
@@ -141,14 +159,14 @@ at all.
 
 | column          | type        | notes                                                         |
 |-----------------|-------------|---------------------------------------------------------------|
-| id              | VARCHAR PK  | deterministic                                                 |
-| conversation_id | VARCHAR     | -> conversations.id                                           |
-| block_id        | VARCHAR     | -> content_blocks.id of the tool call that ran `git commit`   |
-| kind            | VARCHAR     | `commit`                                                      |
-| basis           | VARCHAR     | how it was found, below                                       |
-| commit_sha      | VARCHAR     | as printed, possibly abbreviated; NULL for `commit_command`   |
-| branch          | VARCHAR     | from the banner; NULL when unknown or detached                |
-| observed_at     | TIMESTAMPTZ | time of the tool call                                         |
+| id              | TEXT PK     | deterministic                                                 |
+| conversation_id | TEXT        | -> conversations.id                                           |
+| block_id        | TEXT        | -> content_blocks.id of the tool call that ran `git commit`   |
+| kind            | TEXT        | `commit`                                                      |
+| basis           | TEXT        | how it was found, below                                       |
+| commit_sha      | TEXT        | as printed, possibly abbreviated; NULL for `commit_command`   |
+| branch          | TEXT        | from the banner; NULL when unknown or detached                |
+| observed_at     | TIMESTAMP   | time of the tool call                                         |
 
 | basis            | meaning                                                         |
 |------------------|-----------------------------------------------------------------|
@@ -177,8 +195,9 @@ with a row here and none in `git_evidence` was examined and had no commits.
 - `pending_projections` (v11): conversations with indexed observations that
   aren't fully projected yet, normally empty between runs. `chatstrata doctor`
   reports any that remain.
-- `collector_state`: this device's last logged length, hash, and mtime per
-  source/scope/locator. A rebuild can reconstruct content without this cache.
+- `collector_state`: this device's last logged length, hash, mtime, and source
+  version token (nullable, ADR 0010), and tail state (nullable, ADR 0013) per source/scope/locator. A rebuild can
+  reconstruct content without this cache.
 - `divergences`: fork and branch message IDs plus device provenance when
   observations disagree.
 - `redaction_runs`: one row per append-only redaction run, with its version and
@@ -189,7 +208,7 @@ with a row here and none in `git_evidence` was examined and had no commits.
 - `tool_calls` is a view over `content_blocks` of type `tool_use`, joining
   message and conversation information for analysis.
 
-The observation log is the source of truth. Do not edit the DuckDB projection
+The observation log is the source of truth. Do not edit the database
 as a way to change archived content: `rebuild` will overwrite those edits.
 Redactions are the exception because their append-only sidecar is replayed
 after every rebuild and re-ingest.

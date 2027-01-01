@@ -19,12 +19,16 @@ func TestInstaller(t *testing.T) {
 	for _, tc := range []struct {
 		name, tags, version             string
 		symlink, badChecksum, badBinary bool
+		uname, platform                 string // default: Linux x86_64, linux_amd64
 	}{
-		{"stable before newer candidate", `[ {"tag_name":"v2.1.0-rc.1"}, {"tag_name":"v0.5.0"}, {"tag_name":"v2.0.0"} ]`, "2.0.0", false, false, false},
-		{"candidate fallback", `[ {"tag_name":"v0.5.0"}, {"tag_name":"v2.0.0-rc.1"} ]`, "2.0.0-rc.1", false, false, false},
-		{"replace symlink", `[{"tag_name":"v2.0.0"}]`, "2.0.0", true, false, false},
-		{"reject checksum", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, true, false},
-		{"preserve working binary on incompatibility", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, false, true},
+		{"stable before newer candidate", `[ {"tag_name":"v2.1.0-rc.1"}, {"tag_name":"v0.5.0"}, {"tag_name":"v2.0.0"} ]`, "2.0.0", false, false, false, "", ""},
+		{"candidate fallback", `[ {"tag_name":"v0.5.0"}, {"tag_name":"v2.0.0-rc.1"} ]`, "2.0.0-rc.1", false, false, false, "", ""},
+		{"replace symlink", `[{"tag_name":"v2.0.0"}]`, "2.0.0", true, false, false, "", ""},
+		{"reject checksum", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, true, false, "", ""},
+		{"preserve working binary on incompatibility", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, false, true, "", ""},
+		{"Intel Mac", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, false, false, "Darwin x86_64", "darwin_amd64"},
+		{"Apple Silicon Mac", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, false, false, "Darwin arm64", "darwin_arm64"},
+		{"Linux on Arm", `[{"tag_name":"v2.0.0"}]`, "2.0.0", false, false, false, "Linux aarch64", "linux_arm64"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -40,7 +44,11 @@ func TestInstaller(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			write("tools/uname", "#!/bin/sh\ncase $1 in -s) echo Linux;; -m) echo x86_64;; esac\n", 0o755)
+			if tc.uname == "" {
+				tc.uname, tc.platform = "Linux x86_64", "linux_amd64"
+			}
+			kernel, machine, _ := strings.Cut(tc.uname, " ")
+			write("tools/uname", "#!/bin/sh\ncase $1 in -s) echo "+kernel+";; -m) echo "+machine+";; esac\n", 0o755)
 			write("tools/curl", `#!/bin/sh
 set -eu
 out=
@@ -51,17 +59,18 @@ done
 case "$url" in
   https://api.github.com/repos/brandonbosch/chatstrata/releases\?*) file="$INSTALL_FIXTURES/releases.json";;
   */checksums.txt) file="$INSTALL_FIXTURES/checksums.txt";;
-  *.tar.gz) file="$INSTALL_FIXTURES/asset.tar.gz";;
+  */"$(cat "$INSTALL_FIXTURES/asset.name")") file="$INSTALL_FIXTURES/asset.tar.gz";;
   *) exit 22;;
 esac
 if [ -n "$out" ]; then cp "$file" "$out"; else cat "$file"; fi
 `, 0o755)
 			write("releases.json", tc.tags, 0o600)
-			name := "chatstrata_" + tc.version + "_linux_amd64"
+			name := "chatstrata_" + tc.version + "_" + tc.platform
 			body := "#!/bin/sh\n[ \"$1\" = version ] || exit 2\necho chatstrata " + tc.version + "\n"
 			if tc.badBinary {
 				body = "#!/bin/sh\nexit 127\n"
 			}
+			write("asset.name", name+".tar.gz", 0o600)
 			asset, err := os.Create(filepath.Join(root, "asset.tar.gz"))
 			if err != nil {
 				t.Fatal(err)

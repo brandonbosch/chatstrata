@@ -8,7 +8,7 @@ chatstrata ingest claude_export --path /path/to/conversations.json
 ```
 
 The collector stores source bytes in the append-only observation log before
-updating DuckDB. Append-only transcripts record new bytes; databases and
+updating the database. Append-only transcripts record new bytes; databases and
 multi-conversation exports provide snapshots. Re-ingesting unchanged content
 is harmless. Incomplete JSONL tails wait for the next collection.
 
@@ -21,14 +21,13 @@ chatstrata schedule uninstall
 The daemon collects every five minutes by default. Use `schedule install
 --interval 10m` to change it. Linux uses a systemd user service; macOS uses
 launchd. Linux user services normally run while logged in; lingering is a
-separate system setting. The daemon closes DuckDB between collection phases
-and before waiting for an optional relay.
+separate system setting. Queries keep working while it collects.
 
 `chatstrata paths` shows the projection and adjacent observation log.
-Back up the log directory. `chatstrata rebuild` recreates DuckDB from it,
+Back up the log directory. `chatstrata rebuild` recreates the database from it,
 including conversations no longer present in their original source files.
-It refuses to run while the daemon or another writer has the archive open;
-wait for the current run to finish, or stop the daemon, and try again.
+Only one process writes at a time: `rebuild` waits briefly for a daemon run to
+finish, then says which process holds the lock.
 Do not edit the projection directly: a rebuild would discard those edits.
 
 Normal collection makes no network requests. Optional device sync requires

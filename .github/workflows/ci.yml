@@ -11,7 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Release targets: DuckDB needs CGo, so each is built natively.
+        # Releases are pure Go and cross-compiled (scripts/check.sh --full
+        # builds every target); these run the tests natively.
         os: [ubuntu-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
@@ -22,8 +23,8 @@ jobs:
         run: ./scripts/check.sh
 
   full:
-    # The same full gate a release hand-off runs: tidy, golangci-lint, and a
-    # release build that loads DuckDB's embedded fts extension.
+    # The same full gate a release hand-off runs: tidy, golangci-lint, every
+    # release target, and a smoke test of a release build.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -1,38 +1,51 @@
 # Connect an agent through MCP
 
-The server is part of the Go binary. There is no Python MCP extra or separate
-`chatstrata-mcp` executable to install. Collect an archive first:
+The server is part of the binary. Collect an archive, then print the setup for
+your client:
 
 ```sh
 chatstrata ingest --auto
-chatstrata mcp config claude-code
-chatstrata mcp config codex
-chatstrata mcp config claude-desktop
+chatstrata mcp config claude-code     # a command to run
+chatstrata mcp config codex           # TOML for ~/.codex/config.toml
+chatstrata mcp config claude-desktop  # JSON to merge into its config
 ```
 
-Choose your client and apply its printed command/configuration. The command
-prints instructions; it does not modify client configuration. For a custom
-archive, add `--db /absolute/path/archive.duckdb`. Restart/reconnect the MCP
-client afterward. The generated command uses the binary's absolute path.
+It prints instructions and changes nothing. For a custom archive, add
+`"--db", "/absolute/path/archive.sqlite"` to the server's arguments. Reconnect
+the client afterward.
 
-The resulting configuration starts `chatstrata serve` over stdio. Tools:
+The client starts `chatstrata serve` over stdio. All tools are read-only:
 
-- `get_schema`: table/column types, relationships, row counts, and examples.
-- `query`: read-only DuckDB SQL, returning columns, rows, row_count, and a
-  truncation indicator when needed.
-- Resource `chatstrata://schema`: the same schema as `get_schema`.
+| Tool | Use it to |
+|---|---|
+| `search(query, source?, project?, role?, conversation_id?, since?, until?, in?, limit?)` | Find conversations by what was said |
+| `query(sql, max_rows?, max_cell_chars?, max_bytes?)` | Count, aggregate, read |
+| `get_schema()` | Learn the tables and values; also the resource `chatstrata://schema` |
 
-Ask your agent: “Read the schema, then count conversations and messages by
-source.” It can explore tool usage, projects, activity over time, and archived
-text with normal SQL. Query results may be sent to the agent's model provider.
+Things an agent needs to know:
 
-Database writes, external file/network reads, extension loading/installation,
-and configuration changes are blocked. Queries time out after 30 seconds and
-results are limited to 500 rows / 512 KB. The archive is opened and closed per
-request so the collector can write between calls. A request may wait briefly
-while a collection phase holds the writer lock.
+- SQL is SQLite, with common DuckDB and PostgreSQL forms translated.
+- Times are UTC.
+- A response that was cut says so and says how to continue.
+- An error is `{"error": "...", "hint": "..."}`.
 
-HTTP transports are also available with `serve --transport streamable-http`
-(`/mcp`) or `--transport sse` (`/sse`), bound to `127.0.0.1:8462` by default.
-They do not supply authentication for a public service. Use stdio for normal
-local agent integration; do not expose the archive at the public installer URL.
+[Search and SQL](querying.md) has the details and examples.
+
+## What a query can't do
+
+Write, attach other files, load extensions, change settings, or reach the
+network. A query stops after 30 seconds. One server runs at most two queries at
+a time; others wait.
+
+## When the archive isn't ready
+
+The error says which it is: nothing collected yet, the database not built yet
+(or being built, and by which process), or an archive written by a newer
+chatstrata. Right after an [upgrade](migrations.md#upgrading-from-a-duckdb-version)
+the database is being built; try again when it finishes.
+
+## HTTP
+
+`serve --transport streamable-http` (`/mcp`) or `--transport sse` (`/sse`)
+listens on `127.0.0.1:8462`. Neither has authentication, so keep them local.
+Query results may be sent to the agent's model provider.

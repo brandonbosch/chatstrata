@@ -1,6 +1,6 @@
 # Working in this repository
 
-chatstrata is a Go application that archives AI conversations in DuckDB and
+chatstrata is a Go application that archives AI conversations in SQLite and
 exposes read-only SQL to agents through MCP. The Python application is retired;
 `python-final` preserves its final source. Read `docs/rewrite/plan.md` for the
 history and `docs/rewrite/observation-log.md` for the storage rules.
@@ -14,7 +14,7 @@ history and `docs/rewrite/observation-log.md` for the storage rules.
 | `internal/sources/` | Source adapters; shared helpers in `srcutil` |
 | `internal/store/migrations/` | All SQL migrations, embedded in the binary |
 | `internal/analysis/queries/` | Embedded analysis SQL |
-| `internal/obslog/`, `internal/project/` | Observation log and DuckDB projection |
+| `internal/obslog/`, `internal/project/` | Observation log and database projection |
 | `internal/devsync/`, `internal/relay/` | Optional encrypted device sync |
 | `spec/` | Golden-output and projection regression fixtures |
 | `docs/adr/` | Architecture decisions (append-only) |
@@ -26,10 +26,10 @@ There is one verification command. Run it before handing off any change:
 
 ```sh
 ./scripts/check.sh        # gofmt, go vet, go test ./..., build, `chatstrata version`
-./scripts/check.sh --full # also go mod tidy -diff, golangci-lint, release build + smoke
+./scripts/check.sh --full # also go mod tidy -diff, golangci-lint, release builds + smoke
 ```
 
-`./scripts/check.sh --full` before a release PR. CI runs the same script, so a
+`--full` also cross-compiles every release target; run it before a release PR. CI runs the same script, so a
 green local run means a green build. Do not run the underlying commands
 separately and call that verified.
 
@@ -47,12 +47,9 @@ A new dependency, a file that grows past 400 non-test lines, or a `panic`/
 `os.Exit`/`fmt` to `os.Stdout` without an allowlisted reason fails
 `go test ./...` locally.
 
-DuckDB uses CGo: install Go and a C compiler, and build releases natively for
-each OS/architecture. Release binaries embed DuckDB's signed full-text search
-extension so search never needs a download; `--full` fetches it, tests with
-`fts_embed`, and runs `scripts/smoke-release.sh`. See `docs/rewrite/release.md`
-for release packaging and installer checks. Zensical is optional documentation
-tooling; the application and its tests do not need Python.
+The build is pure Go (no C compiler), so releases cross-compile; see
+`docs/rewrite/release.md`. Zensical is optional documentation tooling; the
+application and its tests do not need Python.
 
 Benchmarks are not part of the gate; run them when changing projection code:
 
@@ -77,28 +74,27 @@ go test ./internal/project -run '^$' -bench . -benchmem
   Never renumber existing migrations. Do not change projection expectations
   without an ADR or an explicit explanation in the PR.
 - Never commit real transcripts. Fixtures must be synthetic or sanitized.
-- No network calls by default. Only explicitly configured sync and the user's
-  `reindex --install-fts` request may access the network at runtime. Fetching
-  release dependencies at build/install time is separate.
+- No network calls by default. Only explicitly configured sync and labeling may
+  access the network at runtime.
 - Never log keys, `space.key`, or pairing codes. Only `pair` intentionally
   displays its pairing code.
-- Use MCP or `chatstrata query` for analysis. Never leave a direct DuckDB
-  connection to the live archive open in a Python/notebook scratchpad: even
-  a read-only connection prevents collection. Close direct connections
-  promptly in a `finally` block if they are unavoidable.
+- Use MCP or `chatstrata query` for analysis. Never write the live database with
+  another tool.
 
 ## Storage and adapters
 
-`chatstrata-go.duckdb` (or `$CHATSTRATA_GO_DB`) is a rebuildable projection.
-The adjacent `chatstrata-go.log/` is the source of truth. Never write archive
-content except through `internal/project`, or `rebuild` will lose the change.
-Keep this existing filename and environment variable compatible for upgrades.
+`chatstrata-go.sqlite` (or `$CHATSTRATA_GO_DB`; a `.duckdb` name means the
+`.sqlite` beside it) is a rebuildable projection. The adjacent
+`chatstrata-go.log/` is the source of truth. Never write archive content except
+through `internal/project`, or `rebuild` will lose the change. Writers hold the
+`.lock` file; readers never take it or wait (ADR 0016). Migrations continue
+from 0013, and timestamp and JSON column types must contain `TEXT`.
 
 Sync follows ADR 0005: each device writes its own log, IDs are deterministic
 and include source identity/position rather than content alone, and merge
 ordering never depends on wall clocks. Sync moves encrypted immutable segments.
 The daemon runs each cycle in a child process (`daemon --once`) and never opens
-the archive itself; the child closes DuckDB before waiting for the relay.
+the archive itself; the child lets readers work while it waits for the relay.
 Details and security limits: `docs/rewrite/sync.md`.
 
 Adapters implement `model.Source` and register in `internal/cli`. Each needs a
@@ -107,10 +103,8 @@ per conversation set `Handle.Content` in `Discover`; the collector logs those
 bytes. `model.Checker` lets `doctor` detect source-format changes.
 
 MCP and `query` share validation and response limits in `internal/cli/read.go`.
-Read connections load the bundled search extension before disabling external
-file/network access and locking DuckDB settings. Test this boundary through
-real SQL, not just keyword validation.
+Agent SQL runs on a read-only connection with an authorizer (`store.Restrict`).
+Test this boundary through real SQL, not just keyword validation.
 
-The FTS index rebuilds in batches (`store.FTSNeedsRebuild`). `search` must cover
-both indexed blocks and new blocks awaiting indexing. `analyze` uses the SQL
-under `internal/analysis/queries/`.
+Triggers keep the FTS5 `search_index` current; `reindex` is only for repair.
+`analyze` uses the SQL under `internal/analysis/queries/`.

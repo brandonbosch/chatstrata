@@ -17,8 +17,9 @@ Never include private transcripts, API keys, pairing codes, or database files.
 - Releases must exclude private data, credentials, and local build artifacts.
 - Device sync must protect segment contents and pairing keys.
 
-Local transcripts, observation logs, and DuckDB files are plaintext. Go v2
-has no automatic redaction or anonymization. Agent providers may receive MCP
+Local transcripts, observation logs, and database files are plaintext, including
+a `.duckdb` file left by an earlier version. Redaction is opt-in and does not
+anonymize. Agent providers may receive MCP
 query results. HTTP MCP transports do not provide public-service authentication;
 use stdio for local clients. See the
 [privacy guide](docs-site/docs/privacy.md) and

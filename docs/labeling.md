@@ -23,9 +23,9 @@ Before anything is serialized to HTTP:
 ## Durable storage and incremental runs
 
 Completed runs are written first to immutable compressed JSONL files under
-`chatstrata-go.labels/runs/<run-id>.jsonl.zst` and then upserted into DuckDB's
+`chatstrata-go.labels/runs/<run-id>.jsonl.zst` and then upserted into the database's
 `labels` and `label_runs` tables. `chatstrata rebuild` replays both
-`chatstrata-go.log/` and `chatstrata-go.labels/`, so rebuilding DuckDB never
+`chatstrata-go.log/` and `chatstrata-go.labels/`, so rebuilding the database never
 loses paid labels.
 
 Re-runs are incremental:
@@ -74,7 +74,7 @@ chatstrata label run --all --max-cost-usd 5.00 --yes
 chatstrata label summary session-triage --by project
 chatstrata label runs
 
-# Remove a pack's runs from both sidecar log and DuckDB
+# Remove a pack's runs from both sidecar log and database
 chatstrata label clear session-triage --yes
 ```
 

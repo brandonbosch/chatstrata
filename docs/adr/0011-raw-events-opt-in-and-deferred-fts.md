@@ -2,6 +2,7 @@
 
 **Status:** Accepted
 **Date:** 2026-12-20
+**Amended by:** [0016](0016-use-sqlite.md)
 
 ## Context
 
