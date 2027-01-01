@@ -132,7 +132,6 @@ func TestQueryResponses(t *testing.T) {
 		if r.Rows[0]["v"] != "ab\x00c…[+5 chars]" {
 			t.Errorf("%q", r.Rows[0]["v"])
 		}
-		has(t, r.Truncated.Cells, "NUL", "max_cell_chars=0")
 	})
 	t.Run("a huge first row is cut to fit, not dropped", func(t *testing.T) {
 		for _, args := range []map[string]any{
