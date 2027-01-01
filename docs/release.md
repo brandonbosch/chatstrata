@@ -1,8 +1,8 @@
 # Releases
 
 chatstrata is released as native Go binaries. Follow
-[the release procedure](rewrite/release.md) for the platform matrix, embedded
-search extension, installer, checksums, and release smoke checks.
+[the release procedure](rewrite/release.md) for the platforms, installer,
+checksums, and release smoke checks.
 
 The Python application and its PyPI workflow have been retired. Its last source
 is preserved at the `python-final` Git tag; existing published versions remain

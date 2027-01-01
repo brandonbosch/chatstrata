@@ -222,7 +222,7 @@ timestamps, a quiet commit, an all-digit hash, a stash, a base made by a
 merge during the session, two clones of one repository, a fork, a shallow clone
 and a missing one. A partial clone with an unreachable remote finishes without a
 network attempt. The clone's files are unchanged afterwards. `rebuild`
-reproduces the tables. Collection can take the DuckDB lock while git runs.
+reproduces the tables. Collection can take the writer lock while git runs.
 
 Two reviews of a prototype have set the baseline:
 

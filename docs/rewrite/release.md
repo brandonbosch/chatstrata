@@ -10,45 +10,34 @@ releases remain available, but the installer installs native Go binaries.
 From the reviewed commit on `main`:
 
 ```sh
-go test ./...
-go vet ./...
-test -z "$(gofmt -l .)"
-go run ./internal/tools/fetchfts
-go test -tags fts_embed ./...
-go build -trimpath -tags fts_embed -o bin/chatstrata ./cmd/chatstrata
-scripts/smoke-release.sh bin/chatstrata
-git tag v2.0.0
-git push origin v2.0.0
+./scripts/check.sh --full
+git tag v2.2.0
+git push origin v2.2.0
 ```
 
-The release workflow builds natively because DuckDB uses CGo:
+The binary is pure Go (`CGO_ENABLED=0`), so one job cross-compiles every target.
+A job per target then runs the tests natively and smoke-tests the packaged
+binary before anything is published:
 
-| Target | Runner | Notes |
-|---|---|---|
-| linux/amd64 | ubuntu-22.04 | glibc 2.35 or newer |
-| linux/arm64 | ubuntu-22.04-arm | glibc 2.35 or newer |
-| darwin/arm64 | macos-latest | Apple silicon |
+| Target | Tested on |
+|---|---|
+| linux/amd64 | ubuntu-latest |
+| linux/arm64 | ubuntu-24.04-arm |
+| darwin/amd64 | macos-15-intel |
+| darwin/arm64 | macos-latest |
 
-Intel Macs and Windows have no downloadable release yet. They build from
-source with Go and a C toolchain:
+The Linux binaries are statically linked and need no particular libc. Windows
+is not published: nothing runs its tests. `check.sh --full` keeps it compiling.
 
-```sh
-go install github.com/brandonbosch/chatstrata/v2/cmd/chatstrata@latest
-```
-
-Each native job fetches DuckDB's signed FTS extension, runs the tests with
-`-tags fts_embed`, builds with the tag's version stamped in, and runs the
-release smoke script in an empty home directory. Smoke checks exercise the
-public `ingest --auto` workflow twice, `mcp config codex`, rebuild, full-text
-search, and the actual stdio MCP binary through `internal/tools/smokemcp`.
-MCP checks include schema/tool discovery, a count query, rejected database
-writes, and a rejected external-file read. No runtime extension download or
-write to `~/.duckdb` is expected.
+The smoke script runs in an empty home directory: `ingest --auto` twice, `mcp
+config codex`, a query before and after `rebuild`, `reindex`, search, and the
+stdio MCP binary through `internal/tools/smokemcp` (tool and schema discovery, a
+count query, a rejected write and a rejected file read).
 
 The workflow uploads `chatstrata_<version>_<os>_<arch>.tar.gz` and
 `checksums.txt`. Tags with a suffix are prereleases; stable tags become the
-latest release. `workflow_dispatch` can rebuild an existing tag and replace
-its assets. Inspect all three native job results before advertising a release.
+latest release. `workflow_dispatch` can rebuild an existing tag and replace its
+assets.
 
 ## Verify installation from the published assets
 
@@ -97,16 +86,3 @@ then run an isolated install from that exact public URL.
 No MCP server, private transcripts, archives, or credentials belong on the
 public site. Automatic Cloudflare deployment requires its own scoped CI token
 or repository build integration; do not copy a personal OAuth login into CI.
-
-## Embedded search extension
-
-`internal/tools/fetchfts` reads the linked DuckDB version/platform and fetches
-its signed FTS extension into git-ignored `internal/store/fts/`. Release builds
-embed it with `-tags fts_embed`. At runtime it is extracted to a content-hash
-path under the data directory and DuckDB verifies its signature on load.
-
-Source builds have no bundled extension and use substring search until the
-user explicitly runs `chatstrata reindex --install-fts`. Normal runtime
-collection/search/query/MCP performs no network requests; optional configured
-sync is separate. Read connections load the trusted FTS extension before
-external access and extension autoload/install are disabled and settings locked.

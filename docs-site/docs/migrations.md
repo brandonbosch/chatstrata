@@ -21,6 +21,9 @@ chatstrata paths                  # the "Unused:" line is the old DuckDB file
 rm /path/from/that/line.duckdb
 ```
 
+The `extensions/` folder in the data directory held DuckDB's search extension
+and can be removed too.
+
 Good to know:
 
 - **Disk space.** Both databases exist until you delete the old one. The new
