@@ -179,12 +179,13 @@ func cascade(ctx context.Context, s *store.Store, p Params, f filter, terms []te
 
 const details = `SELECT cb.id, m.id, m.sequence_index, c.id, substr(c.title, 1, 120), c.project, c.source_id, m.role, cb.type,
 	cb.tool_name, m.created_at, cb.text, cb.payload
-	FROM content_blocks cb ` + joins + ` WHERE cb.block_rowid = ?`
+	FROM content_blocks cb ` + joins + ` WHERE cb.block_rowid = ? AND c.id = ?`
 
-// fill reads what each hit shows.
+// fill reads what each hit shows. A writer may have replaced a conversation
+// since it matched and reused its row numbers, hence the second condition.
 func fill(ctx context.Context, s *store.Store, res *Response, hits []found, terms []term, stem bool) error {
 	for _, h := range hits {
-		err := s.Select(ctx, details, []any{h.rowid}, nil, func(r store.Row) (bool, error) {
+		err := s.Select(ctx, details, []any{h.rowid, h.conversation}, nil, func(r store.Row) (bool, error) {
 			str := func(i int) string { return string(r.Text(i)) }
 			hit := Hit{
 				BlockID: str(0), MessageID: str(1), SequenceIndex: r.Int(2), ConversationID: str(3), Title: str(4),
