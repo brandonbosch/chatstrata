@@ -5,6 +5,24 @@
         "internal/cli"
       ]
     },
+    "internal/catalog": {
+      "may_use": [
+        "internal/store"
+      ]
+    },
+    "internal/query": {
+      "may_use": [
+        "internal/catalog",
+        "internal/sqldialect",
+        "internal/store"
+      ]
+    },
+    "internal/search": {
+      "may_use": [
+        "internal/query",
+        "internal/store"
+      ]
+    },
     "internal/analysis": {
       "may_use": []
     },

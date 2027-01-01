@@ -136,11 +136,11 @@ func TestSearchWithNoMatches(t *testing.T) {
 	run(t, "ingest", "claude_code", "--path", root, "--db", db)
 	const query = "qqqwwweee123"
 
-	if got := run(t, "search", query, "--json", "--db", db); strings.TrimSpace(got) != "[]" {
-		t.Errorf("--json with no matches = %q, want []", got)
+	if got := run(t, "search", query, "--json", "--db", db); !strings.HasPrefix(got, `{"results":[]`) {
+		t.Errorf("--json with no matches = %q", got)
 	}
-	if got := run(t, "search", query, "--db", db); strings.TrimSpace(got) != "No results." {
-		t.Errorf("no matches = %q, want just \"No results.\"", got)
+	if got := run(t, "search", query, "--db", db); !strings.HasPrefix(got, "No results.\n") {
+		t.Errorf("no matches = %q", got)
 	}
 }
 

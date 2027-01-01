@@ -55,7 +55,7 @@ func TestMCPServer(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if strings.Join(names, ",") != "get_schema,query" {
+	if strings.Join(names, ",") != "get_schema,query,search" {
 		t.Errorf("tools = %v", names)
 	}
 
@@ -73,14 +73,14 @@ func TestMCPServer(t *testing.T) {
 		t.Errorf("query result:\n%s", out)
 	}
 	// Columns keep the query's order, as Python's dict(zip(...)) does.
-	if !strings.Contains(out, `"source_id": "claude_code",`) || strings.Index(out, `"source_id"`) > strings.Index(out, `"n"`) {
+	if !strings.Contains(out, `"source_id":"claude_code",`) || strings.Index(out, `"source_id"`) > strings.Index(out, `"n"`) {
 		t.Errorf("row keys out of column order:\n%s", out)
 	}
 
 	for sql, want := range map[string]string{
-		"DELETE FROM conversations":   "DELETE queries are not allowed",
-		"SELECT 1; SELECT 2":          "multi-statement",
-		"SELECT * FROM no_such_table": "SQLite error:",
+		"DELETE FROM conversations":   "DELETE is not allowed",
+		"SELECT 1; SELECT 2":          "only one statement",
+		"SELECT * FROM no_such_table": "no such table",
 	} {
 		res.Error = ""
 		if err := json.Unmarshal([]byte(callText(t, cs, "query", map[string]any{"sql": sql})), &res); err != nil {
@@ -92,7 +92,7 @@ func TestMCPServer(t *testing.T) {
 	}
 
 	schema := callText(t, cs, "get_schema", map[string]any{})
-	for _, want := range []string{"TABLE conversations:", "VIEW tool_calls:", "conversations: 2 rows", "## Example Queries"} {
+	for _, want := range []string{"conversations(id, source_id,", "tool_calls(call_id,", "[2 rows]", "sources: claude_code 2", "## Examples"} {
 		if !strings.Contains(schema, want) {
 			t.Errorf("schema lacks %q", want)
 		}
@@ -106,7 +106,7 @@ func TestMCPServer(t *testing.T) {
 func TestMCPServerWithoutArchive(t *testing.T) {
 	cs := connectMCP(t, filepath.Join(t.TempDir(), "missing.sqlite"))
 	out := callText(t, cs, "query", map[string]any{"sql": "SELECT 1"})
-	if !strings.Contains(out, "run `chatstrata ingest <source>` first") {
+	if !strings.Contains(out, "run `chatstrata ingest <source>`") {
 		t.Errorf("missing archive: %s", out)
 	}
 }

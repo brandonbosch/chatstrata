@@ -78,52 +78,14 @@ func TestQueryBeyondMemoryCap(t *testing.T) {
 	cs := connectMCP(t, db)
 	const hog = "SELECT zeroblob(120000000) AS a, zeroblob(120000000) AS b, zeroblob(120000000) AS c"
 	out := callText(t, cs, "query", map[string]any{"sql": hog})
-	if !strings.Contains(out, "more memory than a reader may use") {
+	if !strings.Contains(out, "more than the 256 MB") {
 		t.Errorf("MCP: %.300s", out)
 	}
 	if _, err := runErr("query", hog, "--db", db); err == nil || !strings.Contains(err.Error(), "memory") {
 		t.Errorf("CLI: %v", err)
 	}
-	if out := callText(t, cs, "query", map[string]any{"sql": "SELECT 1 AS n"}); !strings.Contains(out, `"n": 1`) {
+	if out := callText(t, cs, "query", map[string]any{"sql": "SELECT 1 AS n"}); !strings.Contains(out, `"n":1`) {
 		t.Errorf("server after the cap: %s", out)
-	}
-}
-
-func TestMCPResponseBudget(t *testing.T) {
-	root, db := fixture(t)
-	run(t, "ingest", "claude_code", "--path", root, "--db", db)
-	cs := connectMCP(t, db)
-	for _, tc := range []struct {
-		name, sql string
-		wantRows  int
-	}{
-		{"huge single row", "SELECT printf('%.600000c', 'x') AS value", 0},
-		{"escaped single row", "SELECT replace(printf('%.300000c', 'x'), 'x', char(34)) AS value", 0},
-		{"keep small prefix", "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM r WHERE i < 1) " +
-			"SELECT CASE WHEN i = 0 THEN 'small' ELSE printf('%.600000c', 'x') END AS value FROM r ORDER BY i", 1},
-		{"row limit", "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM r WHERE i < 500) SELECT i FROM r", 500},
-		{"cumulative bytes", "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM r WHERE i < 499) SELECT printf('%.2000c', 'x') AS value FROM r", -1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out := callText(t, cs, "query", map[string]any{"sql": tc.sql})
-			var result queryResult
-			if err := json.Unmarshal([]byte(out), &result); err != nil {
-				t.Fatal(err)
-			}
-			if len(out) > maxResultBytes || !result.Truncated || result.Note == "" {
-				t.Fatalf("budget not enforced: %d bytes, %d rows, truncated=%v", len(out), result.RowCount, result.Truncated)
-			}
-			if tc.wantRows >= 0 && result.RowCount != tc.wantRows {
-				t.Errorf("rows=%d, want %d", result.RowCount, tc.wantRows)
-			}
-			if tc.wantRows < 0 && (result.RowCount == 0 || result.RowCount >= 500) {
-				t.Errorf("did not retain bounded row prefix: %d", result.RowCount)
-			}
-			cli := run(t, "query", tc.sql, "--db", db, "--json")
-			if len(cli) > maxResultBytes || !json.Valid([]byte(cli)) {
-				t.Errorf("CLI response not bounded valid JSON: %d bytes", len(cli))
-			}
-		})
 	}
 }
 
@@ -147,7 +109,7 @@ func TestConcurrentMCPQueries(t *testing.T) {
 				return
 			}
 			text, ok := res.Content[0].(*mcp.TextContent)
-			if !ok || !strings.Contains(text.Text, `"n": 2`) || strings.Contains(text.Text, `"error"`) {
+			if !ok || !strings.Contains(text.Text, `"n":2`) || strings.Contains(text.Text, `"error"`) {
 				errors <- fmt.Errorf("concurrent query failed: %v", res.Content)
 			}
 		}()

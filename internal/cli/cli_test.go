@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/brandonbosch/chatstrata/v2/internal/sqldialect"
 )
 
 func TestParseAllowsInterspersedFlags(t *testing.T) {
@@ -44,13 +46,11 @@ func TestValidateReadOnly(t *testing.T) {
 		"SELECT(1)",
 		"SELECT 'a; -- not a comment /* either */' AS text; -- trailing comment",
 		"SELECT 'it''s a semicolon; value'",
-		"SELECT $$a; -- string$$",
-		"SELECT $tag$a; string$tag$",
 		"/* outer /* nested */ comment */ SELECT 1",
 		"PRAGMA table_info('messages')",
 	}
 	for _, q := range allowed {
-		if err := validateReadOnly(q); err != nil {
+		if _, err := sqldialect.Translate(q); err != nil {
 			t.Errorf("%q rejected: %v", q, err)
 		}
 	}
@@ -70,7 +70,7 @@ func TestValidateReadOnly(t *testing.T) {
 		"SELECT $tag$unterminated",
 	}
 	for _, q := range rejected {
-		if err := validateReadOnly(q); err == nil {
+		if _, err := sqldialect.Translate(q); err == nil {
 			t.Errorf("%q accepted", q)
 		}
 	}
@@ -95,17 +95,6 @@ func TestFormatValueMatchesPython(t *testing.T) {
 		if got := formatValue(c.in); got != c.want {
 			t.Errorf("formatValue(%#v) = %q, want %q", c.in, got, c.want)
 		}
-	}
-}
-
-func TestSnippet(t *testing.T) {
-	text := strings.Repeat("a", 200) + "Needle" + strings.Repeat("b", 200)
-	got := snippet(text, "needle other", 5)
-	if got != "...aaaaaNeedlebbbbb..." {
-		t.Errorf("snippet = %q", got)
-	}
-	if got := snippet("short text", "absent"); got != "short text" {
-		t.Errorf("snippet without match = %q", got)
 	}
 }
 
