@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ncruces/go-sqlite3"
 	"github.com/ncruces/go-sqlite3/driver"
@@ -84,7 +85,7 @@ func (s *Store) Select(ctx context.Context, sqlText string, args []any, columns 
 		defer c.SetInterrupt(c.SetInterrupt(ctx))
 		stmt, tail, err := c.Prepare(sqlText)
 		if err != nil {
-			return err
+			return locate(sqlText, err)
 		}
 		if stmt == nil {
 			return errors.New("empty query")
@@ -118,6 +119,36 @@ func (s *Store) Select(ctx context.Context, sqlText string, args []any, columns 
 		}
 		return stmt.Err()
 	})
+}
+
+// PrepareError is a statement SQLite rejected, with the text around the place.
+type PrepareError struct {
+	Err           error
+	Before, After string
+}
+
+func (e *PrepareError) Error() string { return e.Err.Error() }
+
+// Unwrap returns SQLite's error.
+func (e *PrepareError) Unwrap() error { return e.Err }
+
+// around is how many bytes of the statement are shown on each side.
+const around = 40
+
+func locate(sqlText string, err error) error {
+	var se *sqlite3.Error
+	if !errors.As(err, &se) || se.SQL() == "" || !strings.HasSuffix(sqlText, se.SQL()) {
+		return err
+	}
+	at := len(sqlText) - len(se.SQL())
+	from, to := max(0, at-around), min(len(sqlText), at+around)
+	for from > 0 && !utf8.RuneStart(sqlText[from]) {
+		from--
+	}
+	for to < len(sqlText) && !utf8.RuneStart(sqlText[to]) {
+		to++
+	}
+	return &PrepareError{err, sqlText[from:at], sqlText[at:to]}
 }
 
 func bind(stmt *sqlite3.Stmt, args []any) error {

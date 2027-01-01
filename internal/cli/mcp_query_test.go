@@ -121,7 +121,7 @@ func TestQueryResponses(t *testing.T) {
 		if got := r.Rows[0]["body"].(string); got != strings.Repeat("é", 4000)+"…[+1000 chars]" {
 			t.Errorf("cell ends %q", got[len(got)-40:])
 		}
-		has(t, r.Truncated.Cells, "1 cell cut to 4000 chars in column body", "substr(body, 4001, 4000)", "max_cell_chars")
+		has(t, r.Truncated.Cells, "1 cell cut to 4000 chars in column body", "selecting substr(replace(printf('%.5000c', 'x'), 'x', 'é'), 4001) in place of column body", "max_cell_chars")
 		r, _ = ask(t, map[string]any{"sql": long, "max_cell_chars": 0})
 		if r.Truncated.Cells != "" || len([]rune(r.Rows[0]["body"].(string))) != 5000 {
 			t.Errorf("whole cell: %s", r.Truncated.Cells)
@@ -194,11 +194,20 @@ func TestQueryResponses(t *testing.T) {
 			}
 		}
 	})
+	t.Run("syntax errors show where", func(t *testing.T) {
+		r, _ := ask(t, sql("SELECT id FROM conversations WHERE ORDER BY id"))
+		has(t, r.Hint, "<<here>>ORDER", "WHERE ")
+	})
 	t.Run("timeout", func(t *testing.T) {
 		defer func(d time.Duration) { query.Timeout = d }(query.Timeout)
 		query.Timeout = 200 * time.Millisecond
 		r, _ := ask(t, sql(numbers(1000000000)+"SELECT count(*) FROM r"))
 		has(t, r.Error+r.Hint, "exceeded 200ms", "nothing was returned", "conversation_id")
+		if strings.Contains(r.Hint, "join conditions") {
+			t.Errorf("one table: %s", r.Hint)
+		}
+		r, _ = ask(t, sql(numbers(100000)+"SELECT count(*) FROM r a, r b"))
+		has(t, r.Hint, "first check the join conditions")
 	})
 	t.Run("command line", func(t *testing.T) {
 		var stdout, stderr strings.Builder

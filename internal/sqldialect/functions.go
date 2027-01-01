@@ -269,7 +269,8 @@ func approxDistinct(c *callSite) ([]*node, *Error) {
 func distinctAgg(c *callSite) ([]*node, *Error) {
 	kids := c.joined()
 	if len(c.args) < 2 || len(kids) == 0 || !kids[0].is("DISTINCT") {
-		if c.name == "LISTAGG" {
+		// With no separator DuckDB joins with a comma, as group_concat does.
+		if c.name == "LISTAGG" || c.name == "STRING_AGG" && len(c.args) == 1 {
 			return c.rename("group_concat"), nil
 		}
 		return c.seq, nil

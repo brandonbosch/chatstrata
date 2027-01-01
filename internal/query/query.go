@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -302,40 +301,6 @@ func (c *collector) finish() {
 		r.Notes = append(r.Notes, "infinite or NaN numbers are shown as null")
 	}
 	c.describeCells()
-}
-
-func (c *collector) describeCells() {
-	var columns []string
-	count, kept := 0, 0
-	for _, row := range c.result.rows {
-		for i, v := range row {
-			if !v.cut() {
-				continue
-			}
-			count++
-			kept = max(kept, v.kept)
-			if name := c.result.Columns[i]; !slices.Contains(columns, name) {
-				columns = append(columns, name)
-			}
-		}
-	}
-	if count == 0 {
-		return
-	}
-	expr := columns[0]
-	if !plainName.MatchString(expr) && !strings.Contains(expr, "(") {
-		expr = `"` + expr + `"`
-	}
-	noun := "cells"
-	if count == 1 {
-		noun = "cell"
-	}
-	msg := fmt.Sprintf("%d %s cut to %d chars in column %s; each ends …[+N chars].", count, noun, kept, strings.Join(columns, ", "))
-	if c.rowCap > 0 && c.rowCap == kept {
-		msg = fmt.Sprintf("The first row alone exceeded max_bytes, so its cells were cut to %d chars (column %s).", kept, strings.Join(columns, ", "))
-	}
-	msg += fmt.Sprintf(" Read on with substr(%s, %d, %d), or set max_cell_chars (0 = whole cell).", expr, kept+1, max(kept, 1))
-	c.result.TruncatedCell = msg
 }
 
 // looksEmpty reports no rows, or one row of zeros and NULLs as count() gives.

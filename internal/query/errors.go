@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -96,6 +97,9 @@ func Begin(ctx context.Context) (_ context.Context, done func(), err error) {
 	}
 }
 
+// joins finds a statement that reads more than one table.
+var joins = regexp.MustCompile(`(?i)\bjoin\b|\bfrom\s+\w+(?:\s+(?:as\s+)?\w+)?\s*,`)
+
 // Failure turns an error from running sqlText, as the agent wrote it, into one
 // with a hint.
 func Failure(ctx context.Context, s *store.Store, sqlText string, err error) *Error {
@@ -110,8 +114,11 @@ func Failure(ctx context.Context, s *store.Store, sqlText string, err error) *Er
 		return &Error{"the query needed more than the 256 MB of memory a reader may use; nothing was returned",
 			"don't group_concat or sort long text across the archive: select ids (and substr of text) first with WHERE and LIMIT, then read those rows"}
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return &Error{fmt.Sprintf("query exceeded %s and was stopped; nothing was returned", Timeout),
-			"filter by conversation_id or created_at first, use the search tool to find text, and don't run LIKE or REGEXP over payload without a type or tool_name filter"}
+		hint := "filter by conversation_id or created_at first, use the search tool to find text, and don't run LIKE or REGEXP over payload without a type or tool_name filter"
+		if joins.MatchString(sqlText) {
+			hint = "first check the join conditions: a missing or wrong ON pairs every row with every row (join tool calls to results on tool_use_id AND conversation_id). Then " + hint
+		}
+		return &Error{fmt.Sprintf("query exceeded %s and was stopped; nothing was returned", Timeout), hint}
 	case strings.Contains(err.Error(), "not authorized"):
 		return &Error{"not authorized: queries can only read the archive", "write a SELECT over the archive tables"}
 	}
@@ -121,6 +128,10 @@ func Failure(ctx context.Context, s *store.Store, sqlText string, err error) *Er
 		tables = nil
 	}
 	e := sqldialect.Explain(sqlText, err, tables)
+	var at *store.PrepareError
+	if errors.As(err, &at) && strings.Contains(e.Msg, "syntax error") {
+		e.Hint = fmt.Sprintf("it fails at <<here>> in: %s<<here>>%s. %s", at.Before, at.After, e.Hint)
+	}
 	if e.Hint == "" {
 		e.Hint = "call get_schema for the tables, columns and dialect notes"
 	}

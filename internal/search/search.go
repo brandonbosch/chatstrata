@@ -90,6 +90,9 @@ func run(ctx context.Context, s *store.Store, p Params) (*Response, error) {
 		return nil, err
 	}
 	res := &Response{Results: []Hit{}, Notes: f.notes}
+	if p.lowered {
+		res.Notes = append(res.Notes, fmt.Sprintf("limit was lowered to its maximum, %d", MaxLimit))
+	}
 	terms := parse(p.Query)
 	k, stem, err := cascade(ctx, s, p, f, terms, res)
 	if err != nil {
@@ -122,7 +125,7 @@ func run(ctx context.Context, s *store.Store, p Params) (*Response, error) {
 		return res, nil
 	}
 	h := res.Results[0]
-	res.ReadAround = fmt.Sprintf("SELECT m.sequence_index, m.role, cb.type, cb.tool_name, substr(coalesce(cb.text, cb.payload), 1, 2000) AS text "+
+	res.ReadAround = fmt.Sprintf("SELECT m.sequence_index, m.role, cb.type, cb.tool_name, substr(coalesce(cb.text, cb.payload), 1, 2000) AS text, length(coalesce(cb.text, cb.payload)) AS chars "+
 		"FROM messages m JOIN content_blocks cb ON cb.message_id = m.id WHERE m.conversation_id = '%s' AND m.sequence_index BETWEEN %d AND %d "+
 		"ORDER BY m.sequence_index, cb.block_index", strings.ReplaceAll(h.ConversationID, "'", "''"), max(0, h.SequenceIndex-5), h.SequenceIndex+5)
 	return res, nil

@@ -66,6 +66,12 @@ GROUP BY project, command ORDER BY n DESC LIMIT 20;
 `'input'`; their shape varies by source, and `get_schema` shows it. Tool output is a `tool_result` block: its `text`, joined to the call
 by `tool_use_id`.
 
+## Reading the data correctly
+
+Role `user` also holds tool results and text the harness inserted, failure flags
+differ between sources, and `tool_use_id` repeats across conversations.
+`get_schema` gives the conditions to use.
+
 ## Dates are UTC
 
 Timestamps are text like `2026-03-14 10:00:05.000000Z`, and date literals mean
@@ -127,8 +133,9 @@ ORDER BY rank LIMIT 20;
 
 Nothing is cut silently. The response has `truncated.rows` or
 `truncated.cells` saying what was left out and how to get it. A cut cell ends
-in `…[+12345 chars]`; read on with `substr(cb.text, 4001, 4000)`. A query that
-times out returns no rows.
+in `…[+12345 chars]`, and the message gives the expression to select in that
+column's place to read on, such as `substr(cb.text, 4001)`. A query that times
+out returns no rows.
 
 ## Errors
 

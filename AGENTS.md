@@ -14,6 +14,8 @@ history and `docs/rewrite/observation-log.md` for the storage rules.
 | `internal/sources/` | Source adapters; shared helpers in `srcutil` |
 | `internal/store/migrations/` | All SQL migrations, embedded in the binary |
 | `internal/analysis/queries/` | Embedded analysis SQL |
+| `internal/query/`, `internal/search/`, `internal/catalog/` | The agent-facing query surface |
+| `internal/sqldialect/`, `internal/sqlfunc/` | DuckDB/PostgreSQL forms on SQLite |
 | `internal/obslog/`, `internal/project/` | Observation log and database projection |
 | `internal/devsync/`, `internal/relay/` | Optional encrypted device sync |
 | `spec/` | Golden-output and projection regression fixtures |
@@ -102,7 +104,10 @@ golden case and legacy `raw_events` import coverage. Sources without one file
 per conversation set `Handle.Content` in `Discover`; the collector logs those
 bytes. `model.Checker` lets `doctor` detect source-format changes.
 
-MCP and `query` share validation and response limits in `internal/cli/read.go`.
+MCP and the CLI share `internal/query` (translate, run, limits, response),
+`internal/search` and `internal/catalog` (`get_schema`); tool descriptions are
+in `internal/cli/mcptools.go` and sit in every session's context, so keep them
+short. Check what `get_schema` claims against the adapters and a real archive.
 Agent SQL runs on a read-only connection with an authorizer (`store.Restrict`).
 Test this boundary through real SQL, not just keyword validation.
 

@@ -112,6 +112,16 @@ func (t *translator) like(seq []*node, i int) ([]*node, int, *Error) {
 	return seq, i, nil
 }
 
+// anchored reports a literal pattern that starts with ^ or ends with $.
+func anchored(pattern *node) bool {
+	text := pattern.text
+	if pattern.kind != kString && len(pattern.kids) > 0 {
+		text = pattern.kids[len(pattern.kids)-1].text
+	}
+	p := strings.TrimPrefix(unquote(strings.TrimSpace(text)), "(?i)")
+	return strings.HasPrefix(p, "^") || strings.HasSuffix(p, "$") && !strings.HasSuffix(p, `\$`)
+}
+
 // tilde translates the PostgreSQL regexp operators.
 func (t *translator) tilde(seq []*node, i int) ([]*node, *Error) {
 	n := seq[i]
@@ -141,7 +151,9 @@ func (t *translator) tilde(seq []*node, i int) ([]*node, *Error) {
 	if at(seq, i+1).pre == "" {
 		seq[i+1].pre = " "
 	}
-	t.note("~ and REGEXP match anywhere in the value; anchor with ^ and $ to match the whole value")
+	if !anchored(at(seq, i+1)) {
+		t.note("~ matches anywhere in the value; anchor with ^ and $ to match the whole value")
+	}
 	return seq, nil
 }
 

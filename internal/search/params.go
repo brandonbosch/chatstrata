@@ -30,6 +30,8 @@ type Params struct {
 	Until          string `json:"until"`
 	In             string `json:"in"`
 	Limit          int    `json:"limit"`
+
+	lowered bool // Limit was above the maximum
 }
 
 // filter is the WHERE clause the parameters ask for.
@@ -62,7 +64,7 @@ func (p *Params) normalize() error {
 	case p.Limit < 0:
 		return &query.Error{Msg: "limit can't be negative", Hint: "omit it for 20 hits"}
 	case p.Limit > MaxLimit:
-		p.Limit = MaxLimit
+		p.Limit, p.lowered = MaxLimit, true
 	}
 	switch p.In {
 	case "":

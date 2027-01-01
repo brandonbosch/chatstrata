@@ -33,6 +33,9 @@ For agents:
   hint. `query` takes row, cell and response size limits.
 - Queries no longer wait for the collector, and the search index is always
   current.
+- CLI: `query` now cuts cells at 4,000 characters and responses at 100 KB by
+  default (`--max-cell-chars 0`, `--max-bytes`), and `search --json` prints an
+  object with a `results` list instead of an array.
 
 Also new:
 

@@ -159,3 +159,45 @@ func TestExplain(t *testing.T) {
 		}
 	}
 }
+
+func TestHintsUseTheCallersStatement(t *testing.T) {
+	for sql, want := range map[string]string{
+		"SELECT * FROM generate_series(3, 9, 2)":   "VALUES (3) UNION ALL SELECT n + 2 FROM series WHERE n + 2 <= 9",
+		"SELECT * FROM range(5)":                   "VALUES (0) UNION ALL SELECT n + 1 FROM series WHERE n + 1 < 5",
+		"SELECT * FROM generate_series(10, 1, -3)": "n + -3 >= 1",
+		"SELECT * FROM generate_series(DATE '2026-01-01', DATE '2026-02-01', INTERVAL '1 week') t(d)": "SELECT date(n, '+7 day') FROM series WHERE date(n, '+7 day') <= '2026-02-01'",
+		"SELECT * FROM generate_series('2026-01-01'::date, '2026-01-03'::date, INTERVAL 1 DAY)":       "date(n, '+1 day') <= '2026-01-03'",
+	} {
+		_, err := sqldialect.Translate(sql)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v", sql, err)
+		}
+	}
+	for sql, want := range map[string]string{
+		"SELECT string_agg(DISTINCT a) FROM t":            "group_concat(DISTINCT a)",
+		"SELECT string_agg(a) FROM t":                     "group_concat(a)",
+		"SELECT string_agg(DISTINCT a ORDER BY a) FROM t": "group_concat(DISTINCT a ORDER BY a",
+	} {
+		got, err := sqldialect.Translate(sql)
+		if err != nil || !strings.Contains(got.SQL, want) {
+			t.Errorf("%s: %s %v", sql, got.SQL, err)
+		}
+	}
+	for sql, noted := range map[string]bool{
+		"SELECT a ~ 'x' FROM t": true, "SELECT a ~ '^x' FROM t": false, "SELECT a ~* 'x$' FROM t": false,
+		`SELECT a ~ 'x\$' FROM t`: true, "SELECT a REGEXP 'x' FROM t": false,
+	} {
+		got, err := sqldialect.Translate(sql)
+		if err != nil || strings.Contains(strings.Join(got.Notes, ""), "anywhere") != noted {
+			t.Errorf("%s: %v %v", sql, got.Notes, err)
+		}
+	}
+	for name, want := range map[string]string{
+		"levenstein": "levenshtein() doesn't exist here either", "medain": "did you mean median()?", "frobnicate": "pragma_function_list",
+	} {
+		got := sqldialect.Explain("SELECT "+name+"(1)", errors.New("no such function: "+name), nil)
+		if !strings.Contains(got.Hint, want) {
+			t.Errorf("%s: %s", name, got.Hint)
+		}
+	}
+}

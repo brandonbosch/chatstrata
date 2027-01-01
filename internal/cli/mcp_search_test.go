@@ -56,7 +56,7 @@ func TestSearch(t *testing.T) {
 			t.Fatalf("%s", out)
 		}
 		read := callText(t, cs, "query", map[string]any{"sql": r.ReadAround})
-		if !strings.Contains(read, "disk filled") || strings.Contains(read, `"error"`) {
+		if !strings.Contains(read, "disk filled") || strings.Contains(read, `"error"`) || !strings.Contains(read, `"chars":`) {
 			t.Errorf("read_around: %s", read)
 		}
 	})
@@ -109,6 +109,10 @@ func TestSearch(t *testing.T) {
 		r, _ = ask(t, map[string]any{"query": "zebra", "limit": 2})
 		if len(r.Results) != 2 || !strings.Contains(r.Truncated, "raise limit") {
 			t.Errorf("limit: %+v", r)
+		}
+		r, _ = ask(t, map[string]any{"query": "zebra", "limit": 101})
+		if !strings.Contains(notes(r), "lowered to its maximum, 100") {
+			t.Errorf("limit 101: %v", r.Notes)
 		}
 		one := map[string]any{"query": "zebra", "project": "ALPHA"}
 		r, _ = ask(t, one)

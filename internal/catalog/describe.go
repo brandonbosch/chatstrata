@@ -26,21 +26,32 @@ var main = []struct{ name, about string }{
 	{"sources", ""},
 }
 
-const notes = `## Reading tool calls
-payload differs by source and tool. tool_use: {"input":{...}} (claude_code, claude_export, opencode), {"arguments":{...}} (omp), {"arguments":"<JSON string>"} (codex_cli exec_command, hermes_agent), {"input":"<JavaScript>"} (codex_cli exec).
-Shell commands are tool_name 'Bash' (claude_code), 'bash' (omp, opencode), 'terminal' (hermes_agent), 'exec_command' and 'exec' (codex_cli). All commands (keep both filters: other rows have no command, and a few hold argument strings that aren't JSON):
+// TypedText is the condition that leaves what a person typed, of the text in
+// user messages. The rest of role 'user' is tool results and inserted text.
+const TypedText = `m.role = 'user' AND cb.type = 'text' AND cb.text NOT REGEXP '^\s*(<|\[(Request|Image|IMPORTANT: Background)|# AGENTS\.md|This session is being continued|Base directory for this skill|Another Claude session|The following is the Codex agent history)'`
+
+const notes = `## Traps
+- role 'user' is mostly not the person: it holds tool results and text the harness inserted (and prompts one agent wrote for another). What was typed: ` + TypedText + `
+- Failed tool results: payload->>'is_error' = 1 (claude_code, claude_export: always set; codex_cli: on about 60% of results; opencode: only when the tool itself failed, not for a non-zero shell exit) or payload->>'isError' = 1 (omp; payload->>'$.details.__synthetic' = 1 means the call never ran). hermes_agent has no flag: CASE WHEN json_valid(cb.text) THEN cb.text->>'exit_code' END <> 0. codex_cli without a flag: look in text for 'exited with code N' or '"exit_code":N'.
+- tool_use_id repeats across conversations: pair a result with its call on tool_use_id AND conversation_id. Most claude_export results have none.
+- opencode results carry the call's timestamp, so durations come out 0.
+- conversations.ended_at can be later than the last message; use max(messages.created_at).
+- now() and current_date are UTC.
+
+## Reading tool calls
+payload differs by source: {"input":{...}} (claude_code, claude_export, opencode), {"arguments":{...}} (omp), {"arguments":"<JSON string>"} (codex_cli exec_command, hermes_agent), {"input":"<JavaScript>"} (codex_cli exec).
+Shell commands (keep both filters: other rows have no command, and a few argument strings aren't JSON):
     SELECT coalesce(payload->'input'->>'command', payload->>'arguments'->>'command', payload->>'arguments'->>'cmd') AS command
     FROM content_blocks WHERE type = 'tool_use' AND tool_name IN ('Bash', 'bash', 'terminal', 'exec_command')   -- exec's script: payload->>'input'
-File tools: payload->'input'->>'file_path' (claude_code), ->>'filePath' (opencode), payload->'arguments'->>'path' (omp).
-Some sources set tool_name on results as well as calls: count calls in tool_calls, or add type = 'tool_use'.
-tool_result: text is the output; coalesce(payload->>'is_error', payload->>'isError') is 1 for a failure. tool_use_id pairs a call with its result.
-payload is JSON text with < > & stored as \u003c \u003e \u0026: filter the extracted value, not payload itself.
+File paths: payload->'input'->>'file_path' (claude_code), ->>'filePath' (opencode), payload->'arguments'->>'path' (omp).
+Some sources set tool_name on results too: count calls in tool_calls.
+payload is JSON text with < > & stored as \u003c \u003e \u0026: filter the extracted value.
 
 ## SQL dialect
-SQLite. These DuckDB/PostgreSQL forms work: ILIKE, x::type, ~ and regexp_*, date_trunc, date_part, date_diff, INTERVAL, now() - INTERVAL '7 days', string_agg, median, quantile_cont, arg_max, bool_or, window functions, FROM-first, GROUP BY ALL. QUALIFY, unnest, DISTINCT ON, list literals and [i] indexing don't; the error names the replacement.
-- Timestamps are UTC text 'YYYY-MM-DD HH:MM:SS.ffffffZ'; text order is time order; datetime(x, 'localtime') converts. Subtract with date_diff or unixepoch(a) - unixepoch(b).
+SQLite. These DuckDB/PostgreSQL forms work: ILIKE, x::type, ~ and regexp_*, date_trunc, date_part, date_diff, INTERVAL, string_agg, median, quantile_cont, arg_max, bool_or, window functions, FROM-first, GROUP BY ALL. QUALIFY, unnest, DISTINCT ON, list literals and [i] indexing don't; the error names the replacement.
+- Timestamps are UTC text 'YYYY-MM-DD HH:MM:SS.ffffffZ'; text order is time order; datetime(x, 'localtime') converts. Subtract with date_diff.
 - 1/2 is 0. LIKE ignores ASCII case. NULLs sort first ascending. A selected column missing from GROUP BY takes an arbitrary row.
-- Text search: search_index MATCH '"a phrase" OR term' joined by content_blocks.block_rowid = search_index.rowid, ORDER BY rank. The search tool does the quoting for you.
+- Text search: search_index MATCH '"a phrase" OR term' joined on content_blocks.block_rowid = search_index.rowid, ORDER BY rank. The search tool does the quoting for you.
 
 ## Examples
     -- recent conversations in a project
@@ -49,8 +60,6 @@ SQLite. These DuckDB/PostgreSQL forms work: ILIKE, x::type, ~ and regexp_*, date
     SELECT m.sequence_index, m.role, cb.type, cb.tool_name, substr(coalesce(cb.text, cb.payload), 1, 1000) AS text
     FROM messages m JOIN content_blocks cb ON cb.message_id = m.id
     WHERE m.conversation_id = '<id>' AND m.sequence_index BETWEEN 0 AND 20 ORDER BY m.sequence_index, cb.block_index
-    -- messages per month and source
-    SELECT c.source_id, strftime('%Y-%m', m.created_at) AS month, count(*) FROM messages m JOIN conversations c ON c.id = m.conversation_id GROUP BY 1, 2 ORDER BY 2 DESC
 `
 
 // Describe is the text of get_schema: what is in the archive and how to read it.

@@ -1,6 +1,7 @@
 package sqldialect
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -211,10 +212,17 @@ func functionHint(name string) string {
 	if r := replacements[name]; r != "" {
 		return r
 	}
-	if n := nearest(name, functions); n != "" {
+	// A suggestion that merely shares letters sends the agent the wrong way.
+	near := func(c string) bool { return distance(name, c) <= min(2, max(1, len(name)-3)) }
+	for _, c := range slices.Sorted(maps.Keys(unsupported)) {
+		if known := strings.ToLower(c); near(known) {
+			return known + "() doesn't exist here either: " + unsupported[c]
+		}
+	}
+	if n := nearest(name, functions); n != "" && near(n) {
 		return "did you mean " + n + "()?"
 	}
-	return "see SELECT name FROM pragma_function_list for what exists"
+	return "SELECT DISTINCT name FROM pragma_function_list lists the functions that exist"
 }
 
 func tableHint(name string, tables map[string][]string) string {
