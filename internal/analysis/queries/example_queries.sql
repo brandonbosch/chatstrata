@@ -1,5 +1,5 @@
 -- Example chatstrata queries. Use as: chatstrata query "$(cat path/to/query.sql)"
--- or paste into a DuckDB shell connected to your chatstrata.duckdb file.
+-- The dialect is SQLite's; timestamps are UTC text.
 
 -- ============================================================
 -- 1. Activity over time
@@ -8,7 +8,7 @@
 -- Messages per month, by source
 SELECT
     s.id AS source,
-    date_trunc('month', m.created_at) AS month,
+    strftime('%Y-%m', m.created_at) AS month,
     COUNT(*) AS messages
 FROM messages m
 JOIN conversations c ON c.id = m.conversation_id
@@ -34,19 +34,22 @@ GROUP BY length_bucket
 ORDER BY conversations DESC;
 
 -- ============================================================
--- 3. Every bash command via Claude Code, grouped by project
+-- 3. Every shell command, grouped by project
 -- ============================================================
 
+-- Tool arguments sit in payload, shaped differently by each source. Keep both
+-- filters: other rows have no command, and a few aren't JSON inside.
 SELECT
     c.project,
-    cb.payload->'input'->>'command' AS command,
+    coalesce(cb.payload->'input'->>'command',
+             cb.payload->>'arguments'->>'command',
+             cb.payload->>'arguments'->>'cmd') AS command,
     COUNT(*) AS times_run
 FROM content_blocks cb
 JOIN messages m ON m.id = cb.message_id
 JOIN conversations c ON c.id = m.conversation_id
 WHERE cb.type = 'tool_use'
-  AND cb.tool_name = 'Bash'
-  AND c.source_id = 'claude_code'
+  AND cb.tool_name IN ('Bash', 'bash', 'terminal', 'exec_command')
 GROUP BY c.project, command
 ORDER BY times_run DESC
 LIMIT 50;
@@ -69,7 +72,7 @@ ORDER BY calls DESC;
 
 -- Rough proxy for "how have I been prompting"
 SELECT
-    date_trunc('week', m.created_at) AS week,
+    date(m.created_at, 'weekday 0', '-6 days') AS week,
     AVG(length(cb.text) - length(replace(cb.text, ' ', ''))) AS avg_word_count
 FROM content_blocks cb
 JOIN messages m ON m.id = cb.message_id
@@ -83,18 +86,18 @@ ORDER BY week;
 -- 6. Recent conversations matching a keyword
 -- ============================================================
 
+-- `chatstrata search` does this with ranking and quoting. In SQL:
 SELECT
     c.started_at,
-    s.id AS source,
+    c.source_id,
     c.project,
     c.title
 FROM conversations c
-JOIN sources s ON s.id = c.source_id
-WHERE EXISTS (
-    SELECT 1 FROM messages m
-    JOIN content_blocks cb ON cb.message_id = m.id
-    WHERE m.conversation_id = c.id
-      AND cb.text ILIKE '%grandma%'  -- replace with your keyword
+WHERE c.id IN (
+    SELECT m.conversation_id FROM search_index
+    JOIN content_blocks cb ON cb.block_rowid = search_index.rowid
+    JOIN messages m ON m.id = cb.message_id
+    WHERE search_index MATCH '"grandma"'  -- replace with your keyword
 )
 ORDER BY c.started_at DESC
 LIMIT 20;
@@ -114,7 +117,7 @@ ORDER BY messages DESC;
 -- ============================================================
 
 SELECT
-    date_trunc('month', m.created_at) AS month,
+    strftime('%Y-%m', m.created_at) AS month,
     SUM(CASE WHEN cb.type = 'thinking' THEN 1 ELSE 0 END) AS thinking_blocks,
     COUNT(DISTINCT m.id) AS assistant_messages,
     ROUND(

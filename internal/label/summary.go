@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
@@ -26,22 +25,22 @@ var summaryDimensions = map[string]map[string]string{
 	TargetConversation: {
 		"source":  "c.source_id",
 		"project": "coalesce(c.project, '(none)')",
-		"month":   "strftime(date_trunc('month', coalesce(c.started_at, c.ingested_at)), '%Y-%m')",
-		"quarter": "strftime(coalesce(c.started_at, c.ingested_at), '%Y') || '-Q' || CAST(quarter(coalesce(c.started_at, c.ingested_at)) AS VARCHAR)",
+		"month":   "strftime('%Y-%m', coalesce(c.started_at, c.ingested_at))",
+		"quarter": "strftime('%Y', coalesce(c.started_at, c.ingested_at)) || '-Q' || ((CAST(strftime('%m', coalesce(c.started_at, c.ingested_at)) AS INTEGER) + 2) / 3)",
 	},
 	TargetMessage: {
 		"source":  "c.source_id",
 		"project": "coalesce(c.project, '(none)')",
-		"month":   "strftime(date_trunc('month', m.created_at), '%Y-%m')",
-		"quarter": "strftime(m.created_at, '%Y') || '-Q' || CAST(quarter(m.created_at) AS VARCHAR)",
+		"month":   "strftime('%Y-%m', m.created_at)",
+		"quarter": "strftime('%Y', m.created_at) || '-Q' || ((CAST(strftime('%m', m.created_at) AS INTEGER) + 2) / 3)",
 	},
 	TargetToolCall: {
 		"source":  "c.source_id",
 		"tool":    "cb.tool_name",
 		"model":   "coalesce(m.model, '(unknown)')",
 		"project": "coalesce(c.project, '(none)')",
-		"month":   "strftime(date_trunc('month', m.created_at), '%Y-%m')",
-		"quarter": "strftime(m.created_at, '%Y') || '-Q' || CAST(quarter(m.created_at) AS VARCHAR)",
+		"month":   "strftime('%Y-%m', m.created_at)",
+		"quarter": "strftime('%Y', m.created_at) || '-Q' || ((CAST(strftime('%m', m.created_at) AS INTEGER) + 2) / 3)",
 	},
 }
 
@@ -81,19 +80,19 @@ func Summarize(ctx context.Context, s *store.Store, pack *Pack, by string, minCo
 			WHERE l.pack = ?
 			  AND (l.confidence IS NULL OR l.confidence >= ?)
 		)
-		SELECT CAST(coalesce(grp, '(none)') AS VARCHAR) AS grp, question, choice AS answer, COUNT(*) AS n,
+		SELECT CAST(coalesce(grp, '(none)') AS TEXT) AS grp, question, choice AS answer, COUNT(*) AS n,
 		       ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (PARTITION BY grp, question), 1) AS share_pct,
-		       NULL::DOUBLE AS mean, ROUND(AVG(confidence), 2) AS avg_conf
+		       NULL AS mean, ROUND(AVG(confidence), 2) AS avg_conf
 		FROM l WHERE answer_type = 'choice'
 		GROUP BY grp, question, choice
 		UNION ALL
-		SELECT CAST(coalesce(grp, '(none)') AS VARCHAR), question, 'yes (p > 0.5)', COUNT(*),
+		SELECT CAST(coalesce(grp, '(none)') AS TEXT), question, 'yes (p > 0.5)', COUNT(*),
 		       ROUND(100.0 * AVG(CASE WHEN value > 0.5 THEN 1 ELSE 0 END), 1),
 		       ROUND(AVG(value), 2), NULL
 		FROM l WHERE answer_type = 'noul'
 		GROUP BY grp, question
 		UNION ALL
-		SELECT CAST(coalesce(grp, '(none)') AS VARCHAR), question, 'score', COUNT(*),
+		SELECT CAST(coalesce(grp, '(none)') AS TEXT), question, 'score', COUNT(*),
 		       NULL, ROUND(AVG(value), 2), ROUND(AVG(confidence), 2)
 		FROM l WHERE answer_type = 'score'
 		GROUP BY grp, question
@@ -152,18 +151,14 @@ func ListRuns(ctx context.Context, s *store.Store, packFilter string) ([]RunHead
 	for rows.Next() {
 		var h RunHeader
 		var model, redVer sql.NullString
-		var finished sql.NullTime
-		var started time.Time
+		var started, finished store.Time
 		if err := rows.Scan(&h.RunID, &h.Pack, &h.PackVersion, &h.Backend, &model,
 			&started, &finished, &h.Targets, &h.Failures, &h.InputTokens, &redVer); err != nil {
 			return nil, err
 		}
 		h.Model = model.String
 		h.RedactionVersion = redVer.String
-		h.StartedAt = started
-		if finished.Valid {
-			h.FinishedAt = finished.Time
-		}
+		h.StartedAt, h.FinishedAt = started.Time, finished.Time
 		out = append(out, h)
 	}
 	return out, rows.Err()

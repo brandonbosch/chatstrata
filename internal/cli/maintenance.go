@@ -1,11 +1,14 @@
 package cli
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 
+	"github.com/brandonbosch/chatstrata/v2/internal/diag"
 	"github.com/brandonbosch/chatstrata/v2/internal/label"
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 	"github.com/brandonbosch/chatstrata/v2/internal/project"
@@ -40,7 +43,7 @@ func runStats(e *env, args []string) error {
 	for rows.Next() {
 		var id, name string
 		var n int
-		var earliest, latest sql.NullTime
+		var earliest, latest store.Time
 		if err := rows.Scan(&id, &name, &n, &earliest, &latest); err != nil {
 			return err
 		}
@@ -74,11 +77,11 @@ func runStats(e *env, args []string) error {
 	return nil
 }
 
-func timeOrDash(t sql.NullTime) string {
+func timeOrDash(t store.Time) string {
 	if !t.Valid {
 		return "-"
 	}
-	return pyTime(t.Time)
+	return t.String()
 }
 
 func runDoctor(e *env, args []string) error {
@@ -94,6 +97,15 @@ func runDoctor(e *env, args []string) error {
 	defer func() { _ = s.Close() }()
 
 	issues := 0
+	n, err := checkDatabase(e, s.Path)
+	if err != nil {
+		return err
+	}
+	issues += n
+	if old, size, ok := duckdbArchive(s.Path); ok {
+		_, _ = fmt.Fprintf(e.stdout, "  ℹ the old DuckDB archive is still there (%s, %s) and isn't used any more; once you're satisfied with this version, delete it: rm '%s'\n",
+			old, diag.Bytes(uint64(size)), old)
+	}
 	// A source registered without anything ever collected for it (the
 	// daemon tried it, nothing was there) isn't a problem; one with
 	// observations but no conversations is.
@@ -138,12 +150,6 @@ func runDoctor(e *env, args []string) error {
 		}
 	}
 
-	if s.LoadFTS(e.ctx) {
-		if exists, indexed, pending, err := s.FTSCoverage(e.ctx); err == nil && exists && pending > 0 {
-			_, _ = fmt.Fprintf(e.stdout, "  ℹ %d content blocks are newer than the search index (of %d indexed); search finds them by substring until the next rebuild, or run `chatstrata reindex`\n", pending, indexed)
-		}
-	}
-
 	stale, err := s.StaleEvidence(e.ctx)
 	if err != nil {
 		return err
@@ -161,12 +167,12 @@ func runDoctor(e *env, args []string) error {
 		issues++
 	}
 
-	n, err := checkSources(e, s)
+	n, err = checkSources(e, s)
 	if err != nil {
 		return err
 	}
 	issues += n
-	issues += checkSync(e, logDir(s.Path))
+	issues += checkSync(e, store.LogDir(s.Path))
 
 	if issues == 0 {
 		_, _ = fmt.Fprintln(e.stdout, "✓ All checks passed.")
@@ -176,42 +182,62 @@ func runDoctor(e *env, args []string) error {
 	return nil
 }
 
+// checkDatabase verifies the database file and compares the search index with
+// the text, and returns the number of issues printed. It needs the writer
+// lock: FTS5 reports false damage when checked while another process writes.
+func checkDatabase(e *env, dbPath string) (int, error) {
+	lock, err := store.AcquireLock(e.ctx, dbPath, 0)
+	if errors.Is(err, store.ErrBusy) {
+		_, _ = fmt.Fprintf(e.stdout, "  ℹ skipped the integrity check while the archive is being written; run `chatstrata doctor` again for it (%s)\n", err)
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	s, err := store.OpenLocked(e.ctx, lock)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = s.Close() }()
+	if err := s.CheckIntegrity(e.ctx); err != nil {
+		_, _ = fmt.Fprintf(e.stdout, "  ⚠ the database is damaged (%s); run `chatstrata rebuild`\n", err)
+		return 1, nil
+	}
+	if err := s.CheckSearch(e.ctx); err != nil {
+		_, _ = fmt.Fprintf(e.stdout, "  ⚠ the search index doesn't match the archive (%s); run `chatstrata reindex`\n", err)
+		return 1, nil
+	}
+	return 0, nil
+}
+
+// duckdbArchive finds the database of an earlier version beside dbPath.
+func duckdbArchive(dbPath string) (string, int64, bool) {
+	old := strings.TrimSuffix(dbPath, filepath.Ext(dbPath)) + ".duckdb"
+	fi, err := os.Stat(old)
+	if err != nil || old == dbPath {
+		return "", 0, false
+	}
+	return old, fi.Size(), true
+}
+
 func runReindex(e *env, args []string) error {
-	fs := newFlagSet(e, "reindex", "reindex [--db PATH] [--install-fts]")
+	fs := newFlagSet(e, "reindex", "reindex [--db PATH]")
 	db := fs.String("db", "", "Override the database path.")
-	install := fs.Bool("install-fts", false, "Download DuckDB's full-text search extension if it isn't installed (one network request).")
+	install := fs.Bool("install-fts", false, "Ignored: full-text search is built in.")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
-	dbPath, err := store.ResolvePath(*db)
+	if *install {
+		noteIgnored(e, "--install-fts", "true")
+	}
+	a, err := openArchiveNoCatchUp(e, *db)
 	if err != nil {
 		return err
 	}
-	s, err := store.Open(e.ctx, dbPath)
-	if err != nil {
+	defer func() { _ = a.Close() }()
+	_, _ = fmt.Fprintln(e.stdout, "Rebuilding the search index...")
+	if err := a.store.RebuildSearch(e.ctx); err != nil {
 		return err
-	}
-	defer func() { _ = s.Close() }()
-
-	if !s.LoadFTS(e.ctx) {
-		if !*install {
-			_, _ = fmt.Fprintln(e.stderr, "DuckDB's full-text search extension isn't installed, so `search` falls back to substring matching.")
-			_, _ = fmt.Fprintln(e.stderr, "Run `chatstrata reindex --install-fts` to download it once (the only network request search needs).")
-			return exitError{1}
-		}
-		_, _ = fmt.Fprintln(e.stdout, "Downloading DuckDB full-text search extension...")
-		if err := s.InstallFTS(e.ctx); err != nil {
-			return err
-		}
-	}
-
-	var n int
-	if err := s.Conn().QueryRowContext(e.ctx, `SELECT COUNT(*) FROM content_blocks WHERE text IS NOT NULL`).Scan(&n); err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(e.stdout, "Rebuilding search index over %d content blocks...\n", n)
-	if err := s.RebuildFTS(e.ctx); err != nil {
-		return fmt.Errorf("rebuild search index: %w", err)
 	}
 	_, _ = fmt.Fprintln(e.stdout, "Done. Search index is up to date.")
 	return nil
@@ -270,7 +296,7 @@ func checkSources(e *env, s *store.Store) (int, error) {
 			if err != nil {
 				warn("source '%s': can't check pending collection: %s", name, err)
 			} else if pending > 0 {
-				warn("source '%s': %d local conversations have uncollected changes; run `chatstrata ingest --auto`. If the daemon is running, check its logs for database locks; close direct DuckDB connections in analysis sessions and use MCP or `chatstrata query` instead", name, pending)
+				warn("source '%s': %d local conversations have uncollected changes; run `chatstrata ingest --auto`. If the daemon is running, check its logs", name, pending)
 			}
 		}
 
@@ -283,7 +309,7 @@ func checkSources(e *env, s *store.Store) (int, error) {
 				SELECT locator, max(observed_at) AS seen FROM observations
 				WHERE source_id = ? AND NOT legacy
 				GROUP BY locator
-				HAVING bool_and(kind <> 'tombstone')
+				HAVING min(kind <> 'tombstone')
 				ORDER BY seen DESC LIMIT ?)
 			SELECT COUNT(*), COUNT(*) FILTER (WHERE NOT EXISTS (
 				SELECT 1 FROM conversations c WHERE c.source_id = ? AND c.source_native_id = latest.locator))
@@ -316,9 +342,13 @@ func runPaths(e *env, args []string) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(e.stdout, "Database:  %s\n", dbPath)
-	_, _ = fmt.Fprintf(e.stdout, "Log:       %s  (source of truth; `chatstrata rebuild` recreates the database from it)\n", logDir(dbPath))
+	_, _ = fmt.Fprintf(e.stdout, "Log:       %s  (source of truth; `chatstrata rebuild` recreates the database from it)\n", store.LogDir(dbPath))
+	_, _ = fmt.Fprintf(e.stdout, "Lock:      %s  (held by whatever is writing)\n", store.LockPath(dbPath))
 	_, _ = fmt.Fprintf(e.stdout, "Labels:    %s  (classifier runs; replayed on `chatstrata rebuild`)\n", label.Dir(dbPath))
 	_, _ = fmt.Fprintf(e.stdout, "Data dir:  %s\n", dataDir)
+	if old, size, ok := duckdbArchive(dbPath); ok {
+		_, _ = fmt.Fprintf(e.stdout, "Unused:    %s  (%s, the DuckDB archive of an earlier version; safe to delete)\n", old, diag.Bytes(uint64(size)))
+	}
 	_, _ = fmt.Fprintln(e.stdout)
 	_, _ = fmt.Fprintln(e.stdout, "Override the database with CHATSTRATA_GO_DB or per-command --db.")
 	return nil

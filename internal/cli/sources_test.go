@@ -19,7 +19,7 @@ func TestIncrementalIngestSeesDatabaseChangesWithoutMtime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := sql.Open("sqlite3", dbPath)
+	src, err := sql.Open("sqlite3", "file:"+dbPath+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,7 +27,7 @@ func TestIncrementalIngestSeesDatabaseChangesWithoutMtime(t *testing.T) {
 	if _, err := src.ExecContext(context.Background(), string(script)); err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(dir, "archive.duckdb")
+	archive := filepath.Join(dir, "archive.sqlite")
 	run(t, "ingest", "opencode", "--path", dbPath, "--db", archive, "--incremental")
 	before, err := os.Stat(dbPath)
 	if err != nil {
@@ -63,7 +63,7 @@ func TestSnapshotSourceFollowsRewrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := sql.Open("sqlite3", dbPath)
+	src, err := sql.Open("sqlite3", "file:"+dbPath+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestSnapshotSourceFollowsRewrites(t *testing.T) {
 	if _, err := src.ExecContext(context.Background(), string(script)); err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(dir, "archive.duckdb")
+	archive := filepath.Join(dir, "archive.sqlite")
 	count := func() string {
 		t.Helper()
 		return strings.TrimSpace(run(t, "query",

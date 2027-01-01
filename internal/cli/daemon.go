@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"sort"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/brandonbosch/chatstrata/v2/internal/devsync"
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 	"github.com/brandonbosch/chatstrata/v2/internal/project"
-	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
 func runDaemon(e *env, args []string) error {
@@ -23,11 +21,12 @@ func runDaemon(e *env, args []string) error {
 	debug := fs.Bool("debug", false, "Log per-phase memory and timings (also CHATSTRATA_DEBUG=1).")
 	profileDir := fs.String("profile-dir", "", "Write a Go heap profile at each phase boundary, for memory debugging.")
 	pprofAddr := fs.String("pprof", "", "Serve Go profiles on this address during each run, e.g. 127.0.0.1:6060. Keep it on localhost.")
-	memoryLimit := fs.String("memory-limit", "", "Cap DuckDB memory (e.g. 512MB); default is DuckDB's 80% of RAM.")
+	memoryLimit := fs.String("memory-limit", "", "Ignored; installed schedules may still pass it.")
 	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the projection (default off; the observation log keeps them).")
 	if _, err := parse(fs, args); err != nil {
 		return err
 	}
+	noteIgnored(e, "--memory-limit", *memoryLimit)
 	if *interval < 10*time.Second {
 		return usageError{"--interval must be at least 10s"}
 	}
@@ -43,7 +42,7 @@ func runDaemon(e *env, args []string) error {
 		if *pprofAddr != "" {
 			child = append(child, "--pprof", *pprofAddr)
 		}
-		child, err := appendDaemonFlags(child, *debug, *profileDir, *memoryLimit, *rawEvents)
+		child, err := appendDaemonFlags(child, *debug, *profileDir, *rawEvents)
 		if err != nil {
 			return err
 		}
@@ -53,11 +52,6 @@ func runDaemon(e *env, args []string) error {
 
 	e.ctx = ctx
 	e.rawEvents = *rawEvents
-	if *memoryLimit != "" {
-		if err := os.Setenv(store.MemoryLimitEnv, *memoryLimit); err != nil {
-			return err
-		}
-	}
 	if *pprofAddr != "" {
 		stop, err := serveProfiles(*pprofAddr, logger)
 		if err != nil {
@@ -71,7 +65,7 @@ func runDaemon(e *env, args []string) error {
 // appendDaemonFlags adds the optional flags to a daemon command line, for
 // schedule install to bake into a unit or plist and for the daemon to pass to
 // each run.
-func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string, rawEvents bool) ([]string, error) {
+func appendDaemonFlags(argv []string, debug bool, profileDir string, rawEvents bool) ([]string, error) {
 	if debug {
 		argv = append(argv, "--debug")
 	}
@@ -82,48 +76,44 @@ func appendDaemonFlags(argv []string, debug bool, profileDir, memoryLimit string
 		}
 		argv = append(argv, "--profile-dir", dir)
 	}
-	if memoryLimit != "" {
-		argv = append(argv, "--memory-limit", memoryLimit)
-	}
 	if rawEvents {
 		argv = append(argv, "--raw-events")
 	}
 	return argv, nil
 }
 
+// daemonLockWait is how long a cycle waits for another writer, such as a
+// manual ingest.
+const daemonLockWait = time.Minute
+
 func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir string) error {
-	phase := func(name string, start time.Time, s *store.Store) {
+	phase := func(name string, start time.Time) {
 		if !debug {
 			return
 		}
-		logMemory(logger, e.ctx, name, start, s)
+		logMemory(logger, name, start)
 		writeHeapProfile(logger, profileDir, name)
 	}
 	runStart := time.Now()
+	// Logged after the archive closes, so it shows what the process still
+	// holds without it.
+	defer func() { phase("run", runStart) }()
 
+	e.lockWait = daemonLockWait
 	a, err := openArchiveNoCatchUp(e, db)
 	if err != nil {
 		return err
 	}
-	a.proj.DeferFTSRebuild = true
-	closed := false
-	// The run total is logged after the archive closes, so it shows what the
-	// process still holds without DuckDB open. Exiting releases it.
-	defer func() { phase("run", runStart, nil) }()
-	defer func() {
-		if !closed {
-			_ = a.Close()
-			closed = true
-		}
-	}()
-
-	start := time.Now()
-	phase("open", start, a.store)
+	defer func() { _ = a.Close() }()
+	a.proj.Progress = func(done, total int) {
+		logger.Printf("projected %d of %d conversations", done, total)
+	}
+	phase("open", runStart)
 	if debug {
-		logger.Printf("debug: redact_on_collect=%t fts_embedded=%t", a.proj.RedactOnCollect, store.FTSEmbedded())
+		logger.Printf("debug: redact_on_collect=%t", a.proj.RedactOnCollect)
 	}
 
-	start = time.Now()
+	start := time.Now()
 	err = collectInstalled(e, a, func(name string, err error) {
 		logger.Printf("%s: %s", name, err)
 	}, func(name string, c project.CollectResult) {
@@ -132,87 +122,61 @@ func daemonRun(e *env, db string, logger *log.Logger, debug bool, profileDir str
 		}
 		if debug {
 			logger.Printf("debug: collect %s: logged=%d unchanged=%d failed=%d", name, c.Logged, c.Unchanged, c.Failed)
-			logMemory(logger, e.ctx, "collect "+name, time.Time{}, a.store)
-			writeHeapProfile(logger, profileDir, "collect-"+name)
+			phase("collect "+name, time.Time{})
 		}
 	})
 	if err != nil {
 		return err
 	}
-	phase("collect", start, a.store)
+	phase("collect", start)
 
-	pending, err := a.proj.HasPending(e.ctx)
-	if err != nil {
-		return err
-	}
-	runProject := func(s *store.Store, proj *project.Projector) (project.Stats, error) {
+	updated := 0
+	catchUp := func() error {
 		start := time.Now()
-		stats, err := proj.CatchUp(e.ctx, false, e.stderr)
+		stats, err := a.proj.CatchUp(e.ctx, false, e.stderr)
 		if err != nil {
-			return stats, err
+			return err
 		}
-		phase("project", start, s)
+		phase("project", start)
 		if debug {
-			logger.Printf("debug: project: segments=%d stored=%d removed=%d redacted=%d labels=%d reindexed=%t fts_deferred=%t failed=%d",
-				stats.Segments, stats.Stored, stats.Removed, stats.Redacted, stats.Labels, stats.Reindexed, stats.FTSDeferred, stats.Failed)
+			logger.Printf("debug: project: segments=%d stored=%d removed=%d redacted=%d labels=%d failed=%d",
+				stats.Segments, stats.Stored, stats.Removed, stats.Redacted, stats.Labels, stats.Failed)
 		}
 		if stats.Stored > 0 {
 			logger.Printf("archive: %d conversations updated", stats.Stored)
 		}
-		return stats, nil
+		updated = stats.Stored + stats.Removed
+		return nil
 	}
-
+	// Local content first, so a slow relay doesn't delay it. Readers aren't
+	// blocked while the relay is being waited for.
+	if err := catchUp(); err != nil {
+		return err
+	}
 	space, err := devsync.Load(a.log.Root, a.log.Identity.Space)
 	if errors.Is(err, devsync.ErrNotPaired) {
-		_, err := runProject(a.store, a.proj)
-		return err
+		return nil
 	}
 	if err != nil {
-		if _, perr := runProject(a.store, a.proj); perr != nil {
-			return perr
-		}
 		return err
 	}
-	// Sync only moves immutable log segments. A slow or unavailable relay
-	// must not keep DuckDB's write lock and block local CLI/MCP reads.
-	start = time.Now()
-	if err := a.Close(); err != nil {
-		return err
-	}
-	closed = true
-	phase("close", start, nil)
-
 	start = time.Now()
 	res, syncErr := devsync.NewClient(space).Sync(e.ctx, a.log)
-	phase("sync", start, nil)
+	phase("sync", start)
 	recordSync(e, a.log.Root, syncErr)
 	if syncErr != nil {
 		// The relay being away is normal: keep collecting, sync next time.
 		logger.Print(syncFailure(a.log.Root, syncErr))
 	}
-	// Project local and synced segments together in one catch-up. If the
-	// relay was away, still project anything local that changed.
-	var stats project.Stats
-	if pending || res.Downloaded > 0 {
-		s, err := store.Open(e.ctx, a.store.Path)
-		if err != nil {
-			return err
-		}
-		s.RawEvents = rawEventsEnabled(e)
-		defer func() { _ = s.Close() }()
-		proj, err := newProjector(s, a.log)
-		if err != nil {
-			return err
-		}
-		proj.DeferFTSRebuild = true
-		stats, err = runProject(s, proj)
-		if err != nil {
+	updated = 0
+	if res.Downloaded > 0 {
+		if err := catchUp(); err != nil {
 			return err
 		}
 	}
 	if syncErr == nil && res.Uploaded+res.Downloaded > 0 {
 		logger.Printf("sync: uploaded %d, downloaded %d segments, %d conversations updated",
-			res.Uploaded, res.Downloaded, stats.Stored+stats.Removed)
+			res.Uploaded, res.Downloaded, updated)
 	}
 	return nil
 }

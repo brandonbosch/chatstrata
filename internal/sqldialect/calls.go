@@ -125,6 +125,9 @@ func (t *translator) call(seq []*node, i int) ([]*node, *Error) {
 		return rewrite(c)
 	}
 	lower := strings.ToLower(name)
+	if name == "GENERATE_SERIES" || name == "RANGE" {
+		return nil, fail(lower+"() is not supported: "+c.text(), seriesHint(c))
+	}
 	if msg := unsupported[name]; msg != "" {
 		return nil, fail(lower+"() is not supported: "+c.text(), msg)
 	}
@@ -148,8 +151,6 @@ func (t *translator) call(seq []*node, i int) ([]*node, *Error) {
 
 var unsupported = map[string]string{
 	"UNNEST":                    "join json_each() instead: SELECT j.value FROM t, json_each(t.list_column) AS j",
-	"GENERATE_SERIES":           "write WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 10) SELECT i FROM n",
-	"RANGE":                     "write WITH RECURSIVE n(i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM n WHERE i < 9) SELECT i FROM n",
 	"COLUMNS":                   "name the columns; DESCRIBE table lists them",
 	"HASH":                      "there is no hash(); use md5(text) or sha256(text), over group_concat(x, ',' ORDER BY x) for many rows",
 	"BIT_XOR":                   "compare sets with md5(group_concat(x, ',' ORDER BY x))",

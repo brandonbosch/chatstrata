@@ -3,6 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-12-30
 **Extends:** [0005](0005-sync-device-logs.md), [0009](0009-collection-time-redaction.md)
+**Amended by:** [0016](0016-use-sqlite.md)
 
 ## Context
 

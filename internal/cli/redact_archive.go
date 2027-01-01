@@ -77,11 +77,6 @@ func runRedactArchiveScan(e *env, args []string, scanOnly bool) error {
 	if err != nil {
 		return err
 	}
-	if applied.Applied > 0 && a.store.LoadFTS(e.ctx) {
-		if err := a.store.RebuildFTS(e.ctx); err != nil {
-			return fmt.Errorf("apply redactions, rebuild search index: %w", err)
-		}
-	}
 	_, _ = fmt.Fprintf(e.stdout, "Run: %s\nApplied: %d targets, %d findings  Skipped: %d stale\n",
 		path, applied.Applied, applied.Findings, applied.Skipped)
 	_, _ = fmt.Fprintf(e.stdout, "Redaction version: %s\n", engine.Version())
@@ -120,7 +115,7 @@ func runRedactPurge(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	logPath := logDir(dbPath)
+	logPath := store.LogDir(dbPath)
 	if _, err := os.Stat(logPath); err != nil {
 		return fmt.Errorf("observation log: %w", err)
 	}
@@ -134,6 +129,13 @@ func runRedactPurge(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
+	// Held from the log rewrite to the rebuild, so nothing is collected into
+	// the log while it is being replaced.
+	lock, err := lockArchive(e, dbPath)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
 	stats, err := redactions.Purge(e.ctx, logPath, redactions.PurgeOptions{
 		Engine: engine, DeleteOld: *deleteOld,
 	})
@@ -154,9 +156,10 @@ func runRedactPurge(e *env, args []string) error {
 		}
 	}
 	_, _ = fmt.Fprintln(e.stdout, "Source files, other devices, relay ciphertext and backups are not changed; rotate any credential found.")
-	if err := runRebuild(e, []string{"--db", dbPath}); err != nil {
-		return fmt.Errorf("log purged, but projection rebuild failed: %w", err)
+	if err := rebuildLocked(e, lock); err != nil {
+		return fmt.Errorf("log purged, but projection rebuild failed; run `chatstrata rebuild`: %w", err)
 	}
+	lock.Release()
 	// The raw source bytes and the parsed projection can differ (JSON escapes,
 	// adapter transforms). A fresh scan over the rebuilt projection catches
 	// anything the raw pass missed and records it in the overlay.

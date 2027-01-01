@@ -3,10 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -17,7 +17,7 @@ func connectMCP(t *testing.T, db string) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
 	serverT, clientT := mcp.NewInMemoryTransports()
-	server := newMCPServer(archiveReader{dbPath: db, wait: time.Second})
+	server := newMCPServer(archiveReader{dbPath: db})
 	ss, err := server.Connect(ctx, serverT, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestMCPServer(t *testing.T) {
 	for _, tool := range tools.Tools {
 		names = append(names, tool.Name)
 	}
-	if strings.Join(names, ",") != "get_schema,query" {
+	if strings.Join(names, ",") != "get_schema,query,search" {
 		t.Errorf("tools = %v", names)
 	}
 
@@ -74,14 +74,14 @@ func TestMCPServer(t *testing.T) {
 		t.Errorf("query result:\n%s", out)
 	}
 	// Columns keep the query's order, as Python's dict(zip(...)) does.
-	if !strings.Contains(out, `"source_id": "claude_code",`) || strings.Index(out, `"source_id"`) > strings.Index(out, `"n"`) {
+	if !strings.Contains(out, `"source_id":"claude_code",`) || strings.Index(out, `"source_id"`) > strings.Index(out, `"n"`) {
 		t.Errorf("row keys out of column order:\n%s", out)
 	}
 
 	for sql, want := range map[string]string{
-		"DELETE FROM conversations":   "DELETE queries are not allowed",
-		"SELECT 1; SELECT 2":          "multi-statement",
-		"SELECT * FROM no_such_table": "DuckDB error:",
+		"DELETE FROM conversations":   "DELETE is not allowed",
+		"SELECT 1; SELECT 2":          "only one statement",
+		"SELECT * FROM no_such_table": "no such table",
 	} {
 		res.Error = ""
 		if err := json.Unmarshal([]byte(callText(t, cs, "query", map[string]any{"sql": sql})), &res); err != nil {
@@ -93,7 +93,7 @@ func TestMCPServer(t *testing.T) {
 	}
 
 	schema := callText(t, cs, "get_schema", map[string]any{})
-	for _, want := range []string{"TABLE conversations:", "VIEW tool_calls:", "conversations: 2 rows", "## Example Queries"} {
+	for _, want := range []string{"conversations(id, source_id,", "tool_calls(call_id,", "[2 rows]", "sources: claude_code 2", "## Examples"} {
 		if !strings.Contains(schema, want) {
 			t.Errorf("schema lacks %q", want)
 		}
@@ -105,16 +105,16 @@ func TestMCPServer(t *testing.T) {
 }
 
 func TestMCPServerWithoutArchive(t *testing.T) {
-	cs := connectMCP(t, filepath.Join(t.TempDir(), "missing.duckdb"))
+	cs := connectMCP(t, filepath.Join(t.TempDir(), "missing.sqlite"))
 	out := callText(t, cs, "query", map[string]any{"sql": "SELECT 1"})
-	if !strings.Contains(out, "run `chatstrata ingest <source>` first") {
+	if !strings.Contains(out, "run `chatstrata ingest <source>`") {
 		t.Errorf("missing archive: %s", out)
 	}
 }
 
 func TestMCPConfig(t *testing.T) {
-	out := run(t, "mcp", "config", "claude-code", "--command", "/opt/chatstrata", "--db", "/data/my archive.duckdb", "--scope", "project")
-	want := "claude mcp add --transport stdio --scope project --env 'CHATSTRATA_GO_DB=/data/my archive.duckdb' chatstrata -- /opt/chatstrata serve\n"
+	out := run(t, "mcp", "config", "claude-code", "--command", "/opt/chatstrata", "--db", "/data/my archive.sqlite", "--scope", "project")
+	want := "claude mcp add --transport stdio --scope project --env 'CHATSTRATA_GO_DB=/data/my archive.sqlite' chatstrata -- /opt/chatstrata serve\n"
 	if out != want {
 		t.Errorf("claude-code:\n%s\nwant:\n%s", out, want)
 	}
@@ -145,5 +145,20 @@ func TestMCPConfig(t *testing.T) {
 	}
 	if _, err := runErr("mcp", "config", "vscode"); err == nil {
 		t.Error("unknown client accepted")
+	}
+}
+
+func TestMCPServerBeforeTheArchiveIsBuilt(t *testing.T) {
+	root, db := fixture(t)
+	run(t, "ingest", "claude_code", "--path", root, "--db", db)
+	if err := os.Remove(db); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectMCP(t, db)
+	for _, tool := range []string{"query", "search", "get_schema"} {
+		args := map[string]map[string]any{"query": {"sql": "SELECT 1"}, "search": {"query": "x"}, "get_schema": {}}[tool]
+		if out := callText(t, cs, tool, args); !strings.Contains(out, "not been built") || !strings.Contains(out, "chatstrata rebuild") {
+			t.Errorf("%s: %s", tool, out)
+		}
 	}
 }

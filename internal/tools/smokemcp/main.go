@@ -45,7 +45,7 @@ func run() error {
 	for _, tool := range list.Tools {
 		names[tool.Name] = true
 	}
-	if !names["get_schema"] || !names["query"] {
+	if !names["get_schema"] || !names["query"] || !names["search"] {
 		return fmt.Errorf("missing archive tools")
 	}
 	call := func(name string, args map[string]any) (string, error) {
@@ -63,7 +63,7 @@ func run() error {
 		return text.Text, nil
 	}
 	schema, err := call("get_schema", map[string]any{})
-	if err != nil || !strings.Contains(schema, "TABLE conversations:") {
+	if err != nil || !strings.Contains(schema, "conversations(id, ") {
 		return fmt.Errorf("schema discovery failed: %w: %s", err, schema)
 	}
 	resource, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: "chatstrata://schema"})

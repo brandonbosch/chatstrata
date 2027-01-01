@@ -123,6 +123,8 @@ func (t *translator) cast(x []*node, typ string, mod *node, form castForm) (*nod
 			c = got
 		}
 		return build(c, "CAST(", x, " AS TEXT)"), nil
+	case typ == "blob" && form == castFull:
+		return build(cUnknown, "CAST(", x, " AS BLOB)"), nil
 	case typ == "time":
 		return fn(cTime, "to_time"), nil
 	case typ == "date":

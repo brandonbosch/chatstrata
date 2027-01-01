@@ -16,7 +16,7 @@ func collectProjector(t *testing.T) *Projector {
 	t.Helper()
 	dir := t.TempDir()
 	ctx := context.Background()
-	s, err := store.Open(ctx, filepath.Join(dir, "archive.duckdb"))
+	s, err := store.Open(ctx, filepath.Join(dir, "archive.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

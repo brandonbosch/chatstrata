@@ -4,7 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/evidence"
@@ -20,36 +21,31 @@ type evidenceRow struct {
 }
 
 // ReplaceEvidence makes the stored evidence of a conversation match git, and
-// records which extractor version produced it. Only rows that differ are
-// written: active sessions are projected on every daemon cycle, and rewriting
-// rows leaves space in the DuckDB file that it doesn't give back.
-//
-// The state row is removed first and written last, so an interrupted
-// replacement shows up as missing evidence rather than as current.
+// records which extractor version produced it. Nothing is written when both
+// are already current: active sessions are projected on every daemon cycle.
 func (s *Store) ReplaceEvidence(ctx context.Context, source string, conv *model.Conversation, git []evidence.Git) error {
 	convID := conversationID(source, conv.SourceNativeID)
-	stale, err := s.storedEvidence(ctx, convID)
-	if err != nil {
-		return fmt.Errorf("read evidence of %s: %w", conv.SourceNativeID, err)
-	}
-	var version sql.NullString
-	if err := s.conn.QueryRowContext(ctx,
-		`SELECT max(extractor_version) FROM evidence_state WHERE conversation_id = ?`, convID).Scan(&version); err != nil {
-		return fmt.Errorf("read evidence version of %s: %w", conv.SourceNativeID, err)
-	}
-
-	var add []evidenceRow
-	for _, row := range evidenceRows(convID, conv, git) {
-		if stale[row.id] == row {
-			delete(stale, row.id)
-			continue
+	err := s.Atomic(ctx, func() error {
+		stored, err := s.storedEvidence(ctx, convID)
+		if err != nil {
+			return err
 		}
-		add = append(add, row)
-	}
-	if len(add) == 0 && len(stale) == 0 && version.String == evidence.Version {
-		return nil
-	}
-	if err := s.writeEvidence(ctx, convID, stale, add); err != nil {
+		var version sql.NullString
+		if err := s.conn.QueryRowContext(ctx,
+			`SELECT max(extractor_version) FROM evidence_state WHERE conversation_id = ?`, convID).Scan(&version); err != nil {
+			return err
+		}
+		rows := evidenceRows(convID, conv, git)
+		want := make(map[string]evidenceRow, len(rows))
+		for _, r := range rows {
+			want[r.id] = r
+		}
+		if version.String == evidence.Version && maps.Equal(stored, want) {
+			return nil
+		}
+		return s.writeEvidence(ctx, convID, slices.Collect(maps.Values(want)))
+	})
+	if err != nil {
 		return fmt.Errorf("store evidence of %s: %w", conv.SourceNativeID, err)
 	}
 	return nil
@@ -73,8 +69,8 @@ func evidenceRows(convID string, conv *model.Conversation, git []evidence.Git) [
 			commitSHA: sql.NullString{String: g.CommitSHA, Valid: g.CommitSHA != ""},
 			branch:    sql.NullString{String: g.Branch, Valid: g.Branch != ""},
 		}
-		if g.ObservedAt != nil {
-			rows[i].observedAt = g.ObservedAt.UnixMicro()
+		if at := TimeOf(g.ObservedAt); at.Valid {
+			rows[i].observedAt = at.Time.UnixMicro()
 		}
 	}
 	return rows
@@ -91,7 +87,7 @@ func (s *Store) storedEvidence(ctx context.Context, convID string) (map[string]e
 	out := map[string]evidenceRow{}
 	for rows.Next() {
 		var r evidenceRow
-		var at sql.NullTime
+		var at Time
 		if err := rows.Scan(&r.id, &r.blockID, &r.kind, &r.basis, &r.commitSHA, &r.branch, &at); err != nil {
 			return nil, err
 		}
@@ -103,69 +99,39 @@ func (s *Store) storedEvidence(ctx context.Context, convID string) (map[string]e
 	return out, rows.Err()
 }
 
-func (s *Store) writeEvidence(ctx context.Context, convID string, stale map[string]evidenceRow, add []evidenceRow) (err error) {
-	// Deletes commit on their own: DuckDB checks primary keys against
-	// committed data, so reusing an ID in the same transaction can fail.
-	if _, err := s.conn.ExecContext(ctx, `DELETE FROM evidence_state WHERE conversation_id = ?`, convID); err != nil {
-		return err
-	}
-	ids := make([]string, 0, len(stale))
-	for id := range stale {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	for _, id := range ids {
-		if _, err := s.conn.ExecContext(ctx, `DELETE FROM git_evidence WHERE id = ?`, id); err != nil {
+func (s *Store) writeEvidence(ctx context.Context, convID string, rows []evidenceRow) error {
+	for _, q := range []string{
+		`DELETE FROM evidence_state WHERE conversation_id = ?`,
+		`DELETE FROM git_evidence WHERE conversation_id = ?`,
+	} {
+		if _, err := s.Exec(ctx, q, convID); err != nil {
 			return err
 		}
 	}
-
-	if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_, _ = s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
-	for _, r := range add {
-		var at any
+	for _, r := range rows {
+		var at Time
 		if r.observedAt != 0 {
-			at = time.UnixMicro(r.observedAt).UTC()
+			at = Time{Time: time.UnixMicro(r.observedAt).UTC(), Valid: true}
 		}
-		if _, err = s.conn.ExecContext(ctx, `
+		if _, err := s.Exec(ctx, `
 			INSERT INTO git_evidence (id, conversation_id, block_id, kind, basis, commit_sha, branch, observed_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
 			r.id, convID, r.blockID, r.kind, r.basis, r.commitSHA, r.branch, at); err != nil {
 			return err
 		}
 	}
-	if _, err = s.conn.ExecContext(ctx,
-		`INSERT INTO evidence_state (conversation_id, extractor_version) VALUES (?, ?)`, convID, evidence.Version); err != nil {
-		return err
-	}
-	_, err = s.conn.ExecContext(ctx, "COMMIT")
+	_, err := s.Exec(ctx,
+		`INSERT INTO evidence_state (conversation_id, extractor_version) VALUES (?, ?)`, convID, evidence.Version)
 	return err
 }
 
 // StaleEvidence counts conversations whose evidence is missing or was written
-// by another extractor version. An archive that hasn't been migrated yet has
-// no evidence at all.
+// by another extractor version.
 func (s *Store) StaleEvidence(ctx context.Context) (int, error) {
-	var migrated bool
-	if err := s.conn.QueryRowContext(ctx, `
-		SELECT count(*) > 0 FROM information_schema.tables
-		WHERE table_schema = 'main' AND table_name = 'evidence_state'`).Scan(&migrated); err != nil {
-		return 0, err
-	}
 	var n int
-	if !migrated {
-		err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM conversations`).Scan(&n)
-		return n, err
-	}
 	err := s.conn.QueryRowContext(ctx, `
 		SELECT count(*) FROM conversations c
 		LEFT JOIN evidence_state e ON e.conversation_id = c.id
-		WHERE e.extractor_version IS DISTINCT FROM ?`, evidence.Version).Scan(&n)
+		WHERE e.extractor_version IS NOT ?`, evidence.Version).Scan(&n)
 	return n, err
 }

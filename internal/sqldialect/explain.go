@@ -1,6 +1,7 @@
 package sqldialect
 
 import (
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -102,9 +103,23 @@ var synonyms = map[string]string{
 	"sessions": "conversations", "blocks": "content_blocks", "tools": "tool_calls", "msgs": "messages",
 }
 
-var joins = map[string]string{
-	"content_blocks": "JOIN messages m ON m.id = content_blocks.message_id",
-	"messages":       "JOIN conversations c ON c.id = messages.conversation_id",
+// joins reach a column's table from one the statement already names.
+var joins = []struct{ from, to, clause string }{
+	{"content_blocks", "messages", "JOIN messages m ON m.id = content_blocks.message_id"},
+	{"content_blocks", "conversations", "JOIN messages m ON m.id = content_blocks.message_id JOIN conversations c ON c.id = m.conversation_id"},
+	{"messages", "content_blocks", "JOIN content_blocks cb ON cb.message_id = messages.id"},
+	{"messages", "conversations", "JOIN conversations c ON c.id = messages.conversation_id"},
+	{"conversations", "messages", "JOIN messages m ON m.conversation_id = conversations.id"},
+	{"conversations", "content_blocks", "JOIN messages m ON m.conversation_id = conversations.id JOIN content_blocks cb ON cb.message_id = m.id"},
+}
+
+func joinTo(used, owners []string) string {
+	for _, j := range joins {
+		if slices.Contains(used, j.from) && slices.Contains(owners, j.to) {
+			return j.clause
+		}
+	}
+	return ""
 }
 
 // referenced returns the archive tables the statement names.
@@ -153,7 +168,7 @@ func columnHint(sqlText, name string, quoted bool, tables map[string][]string) s
 		hint := name + " is a column of " + strings.Join(owners, ", ")
 		if slices.ContainsFunc(used, func(u string) bool { return slices.Contains(owners, u) }) {
 			hint += "; check which table alias you put before it (an alias from the SELECT list cannot be used by another result column)"
-		} else if join := joins[first(used)]; join != "" {
+		} else if join := joinTo(used, owners); join != "" {
 			hint += "; join it, for example " + join
 		}
 		parts = append(parts, hint)
@@ -168,14 +183,7 @@ func columnHint(sqlText, name string, quoted bool, tables map[string][]string) s
 	if len(parts) == 0 {
 		return "DESCRIBE a table to see its columns"
 	}
-	return strings.Join(parts, ". ")
-}
-
-func first(s []string) string {
-	if len(s) == 0 {
-		return ""
-	}
-	return s[0]
+	return strings.ReplaceAll(strings.Join(parts, ". "), "?. ", "? ")
 }
 
 var replacements = map[string]string{
@@ -204,10 +212,17 @@ func functionHint(name string) string {
 	if r := replacements[name]; r != "" {
 		return r
 	}
-	if n := nearest(name, functions); n != "" {
+	// A suggestion that merely shares letters sends the agent the wrong way.
+	near := func(c string) bool { return distance(name, c) <= min(2, max(1, len(name)-3)) }
+	for _, c := range slices.Sorted(maps.Keys(unsupported)) {
+		if known := strings.ToLower(c); near(known) {
+			return known + "() doesn't exist here either: " + unsupported[c]
+		}
+	}
+	if n := nearest(name, functions); n != "" && near(n) {
 		return "did you mean " + n + "()?"
 	}
-	return "see SELECT name FROM pragma_function_list for what exists"
+	return "SELECT DISTINCT name FROM pragma_function_list lists the functions that exist"
 }
 
 func tableHint(name string, tables map[string][]string) string {

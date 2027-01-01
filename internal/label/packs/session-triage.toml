@@ -15,7 +15,7 @@ WITH user_turns AS (
     SELECT
         m.conversation_id,
         m.sequence_index,
-        string_agg(cb.text, chr(10) ORDER BY cb.block_index) AS text,
+        string_agg(cb.text, char(10) ORDER BY cb.block_index) AS text,
         row_number() OVER (PARTITION BY m.conversation_id ORDER BY m.sequence_index ASC) AS rn_asc,
         row_number() OVER (PARTITION BY m.conversation_id ORDER BY m.sequence_index DESC) AS rn_desc,
         count(*) OVER (PARTITION BY m.conversation_id) AS user_turn_count
@@ -28,7 +28,7 @@ assistant_turns AS (
     SELECT
         m.conversation_id,
         m.sequence_index,
-        string_agg(cb.text, chr(10) ORDER BY cb.block_index) AS text,
+        string_agg(cb.text, char(10) ORDER BY cb.block_index) AS text,
         row_number() OVER (PARTITION BY m.conversation_id ORDER BY m.sequence_index DESC) AS rn_desc
     FROM messages m
     JOIN content_blocks cb ON cb.message_id = m.id AND cb.type = 'text'
@@ -65,17 +65,17 @@ vcs_test_signals AS (
     SELECT
         m.conversation_id,
         count(*) FILTER (
-            WHERE CAST(cb.payload AS VARCHAR) ILIKE '%git commit%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%gh pr create%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%git push%'
+            WHERE CAST(cb.payload AS VARCHAR) LIKE '%git commit%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%gh pr create%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%git push%'
         ) AS vcs_command_count,
         count(*) FILTER (
-            WHERE CAST(cb.payload AS VARCHAR) ILIKE '%cargo test%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%cargo check%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%go test%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%pytest%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%npm test%'
-               OR CAST(cb.payload AS VARCHAR) ILIKE '%check.sh%'
+            WHERE CAST(cb.payload AS VARCHAR) LIKE '%cargo test%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%cargo check%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%go test%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%pytest%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%npm test%'
+               OR CAST(cb.payload AS VARCHAR) LIKE '%check.sh%'
         ) AS test_command_count
     FROM content_blocks cb
     JOIN messages m ON m.id = cb.message_id
@@ -87,12 +87,12 @@ user_agg AS (
         conversation_id,
         max(user_turn_count) AS user_turn_count,
         string_agg(
-            '[turn ' || CAST(sequence_index AS VARCHAR) || '] ' || left(text, 800),
-            chr(10) || '---' || chr(10) ORDER BY sequence_index ASC
+            '[turn ' || CAST(sequence_index AS VARCHAR) || '] ' || substr(text, 1, 800),
+            char(10) || '---' || char(10) ORDER BY sequence_index ASC
         ) FILTER (WHERE rn_asc <= 3) AS first_user_turns,
         string_agg(
-            '[turn ' || CAST(sequence_index AS VARCHAR) || '] ' || left(text, 800),
-            chr(10) || '---' || chr(10) ORDER BY sequence_index ASC
+            '[turn ' || CAST(sequence_index AS VARCHAR) || '] ' || substr(text, 1, 800),
+            char(10) || '---' || char(10) ORDER BY sequence_index ASC
         ) FILTER (WHERE rn_desc <= 2 AND rn_asc > 3) AS last_user_turns
     FROM user_turns
     GROUP BY conversation_id
@@ -100,7 +100,7 @@ user_agg AS (
 assistant_agg AS (
     SELECT
         conversation_id,
-        left(text, 1200) AS last_assistant_turn
+        substr(text, 1, 1200) AS last_assistant_turn
     FROM assistant_turns
     WHERE rn_desc = 1
 )

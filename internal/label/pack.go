@@ -26,6 +26,9 @@ type StateField struct {
 	JSON    bool   `toml:"json" json:"json,omitempty"`
 	Unwrap  bool   `toml:"unwrap" json:"unwrap,omitempty"`
 	Default string `toml:"default" json:"default,omitempty"`
+	// Bool makes a 0/1 column a JSON boolean, which SQLite has no type for.
+	// It is left out of the pack version, so labels made before it still count.
+	Bool bool `toml:"bool" json:"-"`
 }
 
 // QuestionSpec is one TypeSafe System One question in a pack.

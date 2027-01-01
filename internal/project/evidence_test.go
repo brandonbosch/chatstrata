@@ -21,7 +21,7 @@ const (
 
 func evidenceProjector(t *testing.T, l *obslog.Log) *Projector {
 	t.Helper()
-	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "archive.duckdb"))
+	s, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "archive.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func evidenceProjector(t *testing.T, l *obslog.Log) *Projector {
 func evidenceOf(t *testing.T, p *Projector) []string {
 	t.Helper()
 	rows, err := p.Store.Conn().QueryContext(context.Background(), `
-		SELECT g.id || ' ' || concat_ws(' ', g.basis, g.commit_sha, g.branch, coalesce(cb.tool_use_id, 'DANGLING'), epoch(g.observed_at)::BIGINT)
+		SELECT g.id || ' ' || concat_ws(' ', g.basis, g.commit_sha, g.branch, coalesce(cb.tool_use_id, 'DANGLING'), unixepoch(g.observed_at))
 		FROM git_evidence g LEFT JOIN content_blocks cb ON cb.id = g.block_id ORDER BY g.observed_at, g.basis`)
 	if err != nil {
 		t.Fatal(err)

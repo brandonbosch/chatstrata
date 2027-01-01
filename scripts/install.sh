@@ -37,10 +37,6 @@ x86_64 | amd64) arch=amd64 ;;
 aarch64 | arm64) arch=arm64 ;;
 *) fail "no release build for $(uname -m)" ;;
 esac
-if [ "$os/$arch" = darwin/amd64 ]; then
-	fail "no release build for Intel Macs yet; build from source: go install github.com/brandonbosch/chatstrata/v2/cmd/chatstrata@latest"
-fi
-
 tag=${CHATSTRATA_VERSION:-}
 if [ -z "$tag" ]; then
 	# Prefer stable releases even when a newer release candidate exists.
@@ -80,9 +76,9 @@ fi
 [ "$got" = "$want" ] || fail "checksum mismatch for $name.tar.gz"
 
 tar -xzf "$tmp/$name.tar.gz" -C "$tmp"
-# Check compatibility before replacing a working installation (e.g. an older
-# Linux libc cannot run the release binary). This touches no user archive.
-installed_version=$("$tmp/$name/chatstrata" version) || fail "this binary cannot run here; Linux releases require glibc 2.35 or newer"
+# Check that it runs before replacing a working installation. This touches no
+# user archive.
+installed_version=$("$tmp/$name/chatstrata" version) || fail "the downloaded binary cannot run on this machine; nothing was changed"
 mkdir -p "$dir"
 target="$dir/chatstrata"
 if [ -L "$target" ]; then

@@ -1,6 +1,6 @@
 # ADR 0001: Use DuckDB as the storage and query engine
 
-**Status:** Accepted
+**Status:** Superseded by [0016](0016-use-sqlite.md)
 **Date:** 2026-05
 
 ## Context

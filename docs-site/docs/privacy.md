@@ -1,17 +1,17 @@
 # Privacy and data handling
 
 Your archive stays on your disk. Collection, search, SQL and MCP make no
-network requests. Release binaries bundle their full-text search extension; a
-source build downloads it only when you run `reindex --install-fts`.
+network requests.
 
 ## What is stored
 
-The archive (`chatstrata-go.duckdb`), its observation log
+The archive (`chatstrata-go.sqlite`), its observation log
 (`chatstrata-go.log/`) and the original transcripts are plaintext on disk.
 `chatstrata paths` shows where they are. Disk encryption and backups are up to
 you. The log keeps content after the source tool deletes its own transcript;
 that's the point of it, but it also means a secret stays until you
-[redact](redaction.md) it.
+[redact](redaction.md) it. A `.duckdb` file left by an earlier version holds
+the same content until you delete it.
 
 ## What can leave, and when
 

@@ -9,13 +9,11 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
 func TestDaemonDebugLogsMemoryAndWritesProfiles(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	db := filepath.Join(t.TempDir(), "archive.duckdb")
+	db := filepath.Join(t.TempDir(), "archive.sqlite")
 	profiles := t.TempDir()
 	var out bytes.Buffer
 	logger := log.New(&out, "", 0)
@@ -26,7 +24,7 @@ func TestDaemonDebugLogsMemoryAndWritesProfiles(t *testing.T) {
 	logged := out.String()
 	for _, want := range []string{
 		"debug: open", "debug: collect", "debug: project", "debug: run",
-		"go heap=", "maxrss=", "duckdb ",
+		"go heap=", "maxrss=",
 	} {
 		if !strings.Contains(logged, want) {
 			t.Errorf("debug output missing %q:\n%s", want, logged)
@@ -48,21 +46,22 @@ func TestDaemonDebugLogsMemoryAndWritesProfiles(t *testing.T) {
 	}
 }
 
-func TestDaemonMemoryLimitFlag(t *testing.T) {
+// Installed schedules of earlier versions pass --memory-limit and name the
+// DuckDB file; both keep working.
+func TestDaemonAcceptsOldScheduleFlags(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	t.Setenv(store.MemoryLimitEnv, "")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	var out bytes.Buffer
+	var out, errs bytes.Buffer
+	dir := t.TempDir()
 	code := Run(ctx, []string{
-		"daemon", "--once", "--debug", "--memory-limit", "512MB",
-		"--db", filepath.Join(t.TempDir(), "archive.duckdb"),
-	}, &out, &out)
-	if code != 0 {
-		t.Fatalf("daemon --once exited %d:\n%s", code, out.String())
+		"daemon", "--once", "--memory-limit", "512MB", "--db", filepath.Join(dir, "archive.duckdb"),
+	}, &out, &errs)
+	if code != 0 || errs.Len() > 0 {
+		t.Fatalf("daemon --once exited %d:\n%s%s", code, out.String(), errs.String())
 	}
-	if !strings.Contains(out.String(), "/ 488.2 MiB") {
-		t.Fatalf("DuckDB limit not applied:\n%s", out.String())
+	if _, err := os.Stat(filepath.Join(dir, "archive.sqlite")); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -71,7 +70,7 @@ func TestDaemonOnceExitsAfterOneCycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var out bytes.Buffer
-	code := Run(ctx, []string{"daemon", "--once", "--db", filepath.Join(t.TempDir(), "archive.duckdb")}, &out, &out)
+	code := Run(ctx, []string{"daemon", "--once", "--db", filepath.Join(t.TempDir(), "archive.sqlite")}, &out, &out)
 	if code != 0 {
 		t.Fatalf("daemon --once exited %d:\n%s", code, out.String())
 	}

@@ -28,44 +28,26 @@ func (s *Store) PendingProjections(ctx context.Context) ([]obslog.Key, error) {
 	return out, rows.Err()
 }
 
-// CountPendingProjections counts the conversations still to be projected. An
-// archive that hasn't been migrated yet doesn't track them and reports none.
+// CountPendingProjections counts the conversations still to be projected.
 func (s *Store) CountPendingProjections(ctx context.Context) (int, error) {
-	var migrated bool
-	if err := s.conn.QueryRowContext(ctx, `
-		SELECT count(*) > 0 FROM information_schema.tables
-		WHERE table_schema = 'main' AND table_name = 'pending_projections'`).Scan(&migrated); err != nil || !migrated {
-		return 0, err
-	}
 	var n int
 	err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM pending_projections`).Scan(&n)
 	return n, err
 }
 
 // ClearPendingProjections records that conversations were projected.
-func (s *Store) ClearPendingProjections(ctx context.Context, keys []obslog.Key) (err error) {
+func (s *Store) ClearPendingProjections(ctx context.Context, keys []obslog.Key) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_, _ = s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+	return s.Atomic(ctx, func() error {
+		for _, k := range keys {
+			if _, err := s.Exec(ctx, `
+				DELETE FROM pending_projections WHERE source_id = ? AND scope = ? AND locator = ?`,
+				k.Source, k.Scope, k.Locator); err != nil {
+				return fmt.Errorf("clear pending projection %s %s: %w", k.Source, k.Locator, err)
+			}
 		}
-	}()
-	stmt, err := s.conn.PrepareContext(ctx, `
-		DELETE FROM pending_projections WHERE source_id = ? AND scope = ? AND locator = ?`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stmt.Close() }()
-	for _, k := range keys {
-		if _, err := stmt.ExecContext(ctx, k.Source, k.Scope, k.Locator); err != nil {
-			return fmt.Errorf("clear pending projection %s %s: %w", k.Source, k.Locator, err)
-		}
-	}
-	_, err = s.conn.ExecContext(ctx, "COMMIT")
-	return err
+		return nil
+	})
 }

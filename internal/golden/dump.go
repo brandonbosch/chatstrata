@@ -29,7 +29,7 @@ func Dump(ctx context.Context, path string, replacements [][2]string) (any, erro
 
 	convRows, err := db.QueryContext(ctx, `
 		SELECT id, source_id, source_native_id, title, project, started_at, ended_at,
-		       message_count, raw_path, metadata::VARCHAR
+		       message_count, raw_path, metadata
 		FROM conversations ORDER BY source_id, source_native_id`)
 	if err != nil {
 		return nil, err
@@ -38,7 +38,7 @@ func Dump(ctx context.Context, path string, replacements [][2]string) (any, erro
 	type convRow struct {
 		id, source, native  string
 		title, project, raw sql.NullString
-		started, ended      sql.NullTime
+		started, ended      store.Time
 		count               int
 		metadata            sql.NullString
 	}
@@ -89,7 +89,7 @@ func Dump(ctx context.Context, path string, replacements [][2]string) (any, erro
 func dumpMessages(ctx context.Context, db *sql.Conn, convID string) ([]any, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT m.id, m.sequence_index, m.source_native_id, p.source_native_id, m.role, m.model,
-		       m.created_at, m.metadata::VARCHAR
+		       m.created_at, m.metadata
 		FROM messages m
 		LEFT JOIN messages p ON p.id = m.parent_message_id
 		WHERE m.conversation_id = ?
@@ -102,7 +102,7 @@ func dumpMessages(ctx context.Context, db *sql.Conn, convID string) ([]any, erro
 		seq                   int
 		native, parent, model sql.NullString
 		role                  string
-		created               sql.NullTime
+		created               store.Time
 		metadata              sql.NullString
 	}
 	defer func() { _ = rows.Close() }()
@@ -144,7 +144,7 @@ func dumpMessages(ctx context.Context, db *sql.Conn, convID string) ([]any, erro
 
 func dumpBlocks(ctx context.Context, db *sql.Conn, messageID string) ([]any, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT block_index, type, text, tool_name, tool_use_id, payload::VARCHAR
+		SELECT block_index, type, text, tool_name, tool_use_id, payload
 		FROM content_blocks WHERE message_id = ? ORDER BY block_index`, messageID)
 	if err != nil {
 		return nil, err
@@ -176,7 +176,7 @@ func dumpBlocks(ctx context.Context, db *sql.Conn, messageID string) ([]any, err
 
 func dumpRawEvents(ctx context.Context, db *sql.Conn, source, native string) ([]any, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT line_number, raw_path, payload::VARCHAR FROM raw_events
+		SELECT line_number, raw_path, payload FROM raw_events
 		WHERE source_id = ? AND source_native_conversation_id = ?
 		ORDER BY line_number, raw_path`, source, native)
 	if err != nil {
@@ -222,7 +222,7 @@ func nullString(s sql.NullString) any {
 }
 
 // timestamp formats RFC 3339 in UTC with trailing fractional zeros trimmed.
-func timestamp(t sql.NullTime) any {
+func timestamp(t store.Time) any {
 	if !t.Valid {
 		return nil
 	}

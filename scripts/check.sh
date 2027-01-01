@@ -3,8 +3,8 @@
 # CI runs this too, so a green local run means a green build.
 #
 #   scripts/check.sh         gofmt, vet, tests (which include internal/guard), build
-#   scripts/check.sh --full  also go mod tidy -diff, golangci-lint, and the
-#                            release build with the embedded fts extension
+#   scripts/check.sh --full  also go mod tidy -diff, golangci-lint, a build of
+#                            every release target, and the release smoke test
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -56,8 +56,13 @@ go mod tidy -diff
 step "golangci-lint (pinned in go.mod's tool directive)"
 go tool golangci-lint run ./...
 
-step "embedded fts extension"
-go run ./internal/tools/fetchfts
-go test -tags fts_embed ./...
-go build -tags fts_embed -o bin/chatstrata-release ./cmd/chatstrata
+step "cross-compile the release targets, and vet Windows"
+for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+	CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -o /dev/null ./cmd/chatstrata
+done
+# Windows has no release or test runner; this keeps it compiling.
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+
+step "release build without cgo, and smoke test"
+CGO_ENABLED=0 go build -trimpath -o bin/chatstrata-release ./cmd/chatstrata
 scripts/smoke-release.sh bin/chatstrata-release

@@ -65,23 +65,27 @@ it (ADR 0005), so the engine can change without converting any data.
 8. Column types contain `TEXT`, never plain `TIMESTAMP` or `JSON`. Those would
    give the column numeric affinity, and `created_at >= '2026'` would silently
    compare text with a number and always be true.
+9. A NUL character in text or a title is stored as `␀`. SQLite's `length`,
+   `substr` and `LIKE` stop at a NUL, so the rest of the value would be missing
+   from every answer. Redactions recorded before and after the replacement both
+   apply.
 
 ### Search
 
-9. `search_index` is an FTS5 table over `content_blocks.text`, kept up to date
+10. `search_index` is an FTS5 table over `content_blocks.text`, kept up to date
    by triggers, so it always covers everything. It keeps numbers, which the
    DuckDB index dropped.
-10. MCP gains a `search` tool that handles quoting and ranking. `search` in the
+11. MCP gains a `search` tool that handles quoting and ranking. `search` in the
     CLI uses the same code.
 
 ### SQL dialect
 
-11. The dialect is SQLite's, plus the DuckDB/PostgreSQL forms agents already
+12. The dialect is SQLite's, plus the DuckDB/PostgreSQL forms agents already
     write. A tokenizer (not regular expressions over the text) translates
     them; functions with no SQLite counterpart are registered from Go.
-12. A form that can't be translated exactly is an error that names the
+13. A form that can't be translated exactly is an error that names the
     replacement. It is never approximated.
-13. Where SQLite would silently give a different answer, the query is either
+14. Where SQLite would silently give a different answer, the query is either
     translated (`CAST(x AS DATE)`, `->> 'flag' = 'true'`), rejected (subtracting timestamps) or answered with
     a note (integer division). `LIKE` ignores ASCII case, NULLs sort first in
     ascending order, and a column missing from `GROUP BY` takes an arbitrary
@@ -89,24 +93,29 @@ it (ADR 0005), so the engine can change without converting any data.
 
 ### Read boundary
 
-14. Agent SQL runs on a connection that is read-only at the file level and
+15. Agent SQL runs on a connection that is read-only at the file level and
     `query_only`, accepts one SELECT/WITH statement or allowlisted metadata
     form, and has limits on time, memory, value size and response size.
-15. A response never drops data silently. Long cells are cut with a marker
+16. A response never drops data silently. Long cells are cut with a marker
     saying how much is missing and how to read the rest; a cut result says why
     it was cut and how to continue. Errors carry a hint where one is known.
 
 ### Removed
 
-16. `import-legacy` read the Python app's DuckDB file and goes away with
+17. `import-legacy` read the Python app's DuckDB file and goes away with
     DuckDB. Conversations it imported are in the log and stay. To import an old
     archive, run `import-legacy` with v2.1.1, then upgrade.
-17. `--memory-limit`, `CHATSTRATA_DUCKDB_MEMORY_LIMIT` and
+18. `--memory-limit`, `CHATSTRATA_DUCKDB_MEMORY_LIMIT` and
     `reindex --install-fts` are accepted and ignored, so installed schedules
     keep working.
 
 ## Consequences
 
+- Measured on a real archive (3,055 conversations, 431k blocks), peak memory
+  before and after: a substring query 734 to 35 MiB, a daemon run with nothing
+  new 165 to 35 MiB, a run after one 65 MB conversation grew 2.4 GiB to 474 MiB,
+  a full rebuild 5.1 GiB to 0.9 GiB (217 s to 138 s). The file shrank from 3.6
+  to 2.1 GB. Every row and content hash matched between the two engines.
 - Upgrading needs disk space for a second database until the user deletes the
   old `.duckdb` file.
 - After the upgrade each source file is read whole once, as after any rebuild.

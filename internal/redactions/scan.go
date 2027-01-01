@@ -37,14 +37,14 @@ func Scan(ctx context.Context, s *store.Store, engine *redact.Engine) ([]Record,
 			WHERE cb.text IS NOT NULL AND cb.text <> ''
 			ORDER BY cb.id`, false},
 		{TargetBlockPayload, `
-			SELECT cb.id, cb.payload::VARCHAR, c.project, c.raw_path
+			SELECT cb.id, cb.payload, c.project, c.raw_path
 			FROM content_blocks cb
 			JOIN messages m ON m.id = cb.message_id
 			JOIN conversations c ON c.id = m.conversation_id
 			WHERE cb.payload IS NOT NULL
 			ORDER BY cb.id`, true},
 		{TargetRawEventPayload, `
-			SELECT re.id, re.payload::VARCHAR, c.project, c.raw_path
+			SELECT re.id, re.payload, c.project, c.raw_path
 			FROM raw_events re
 			LEFT JOIN conversations c
 			  ON c.source_id = re.source_id

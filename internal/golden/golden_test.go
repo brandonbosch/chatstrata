@@ -101,7 +101,7 @@ func runCase(t *testing.T, c goldenCase) any {
 		}
 	}
 
-	db := filepath.Join(t.TempDir(), "archive.duckdb")
+	db := filepath.Join(t.TempDir(), "archive.sqlite")
 	for tick, s := range c.Steps {
 		applyTruncation(t, work, originals, s, tick)
 		args := []string{"ingest", c.Source, "--path", filepath.Join(work, c.Path), "--db", db, "--raw-events"}
@@ -137,7 +137,7 @@ func buildDatabases(t *testing.T, work string) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		db, err := sql.Open("sqlite3", strings.TrimSuffix(dump, ".sql")+".db")
+		db, err := sql.Open("sqlite3", "file:"+strings.TrimSuffix(dump, ".sql")+".db"+"?_pragma=foreign_keys(0)")
 		if err != nil {
 			t.Fatal(err)
 		}

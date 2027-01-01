@@ -1,6 +1,6 @@
 SELECT
     s.id AS source,
-    date_trunc('{granularity}', m.created_at) AS period,
+    {period} AS period,
     COUNT(*) AS messages,
     COUNT(DISTINCT m.conversation_id) AS conversations
 FROM messages m

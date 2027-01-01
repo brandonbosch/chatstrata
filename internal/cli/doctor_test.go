@@ -27,7 +27,7 @@ func TestDoctorChecksSources(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("HERMES_HOME", "")
-	db := filepath.Join(t.TempDir(), "archive.duckdb")
+	db := filepath.Join(t.TempDir(), "archive.sqlite")
 	projects := filepath.Join(home, ".claude", "projects")
 
 	write := func(rel string, content []byte) {
@@ -107,7 +107,7 @@ func TestDoctorChecksSources(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(ocPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oc, err := sql.Open("sqlite3", ocPath)
+	oc, err := sql.Open("sqlite3", "file:"+ocPath+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestOpenCodeCheckNotesUnknownKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", "file:"+path+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}

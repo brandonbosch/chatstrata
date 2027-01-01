@@ -41,13 +41,13 @@ func runSched(t *testing.T, s *scheduler, f func(*env, *scheduler, []string) err
 func TestScheduleSystemd(t *testing.T) {
 	s, calls := fakeScheduler(t, "linux")
 	bin := "/opt/chatstrata dir/chatstrata"
-	runSched(t, s, scheduleInstall, "--binary", bin, "--interval", "10", "--db", "/data/a%b.duckdb")
+	runSched(t, s, scheduleInstall, "--binary", bin, "--interval", "10", "--db", "/data/a%b.sqlite")
 
 	unit, err := os.ReadFile(s.unitPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `ExecStart="/opt/chatstrata dir/chatstrata" "daemon" "--interval" "10m0s" "--db" "/data/a%%b.duckdb"`
+	want := `ExecStart="/opt/chatstrata dir/chatstrata" "daemon" "--interval" "10m0s" "--db" "/data/a%%b.sqlite"`
 	if !strings.Contains(string(unit), want+"\n") || !strings.Contains(string(unit), "Restart=on-failure") {
 		t.Errorf("unit:\n%s", unit)
 	}
@@ -56,7 +56,7 @@ func TestScheduleSystemd(t *testing.T) {
 	}
 
 	out := runSched(t, s, scheduleStatus)
-	for _, w := range []string{"Status:   active (running)", "Binary:   " + bin, "Interval: 10m0s", "Database: /data/a%b.duckdb"} {
+	for _, w := range []string{"Status:   active (running)", "Binary:   " + bin, "Interval: 10m0s", "Database: /data/a%b.sqlite"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("status lacks %q:\n%s", w, out)
 		}
@@ -82,12 +82,12 @@ func TestScheduleSystemd(t *testing.T) {
 func TestSchedulePassesDaemonDebugFlags(t *testing.T) {
 	s, _ := fakeScheduler(t, "linux")
 	dir := t.TempDir()
-	runSched(t, s, scheduleInstall, "--binary", "/b/chatstrata", "--debug", "--profile-dir", dir, "--memory-limit", "512MB")
+	runSched(t, s, scheduleInstall, "--binary", "/b/chatstrata", "--debug", "--profile-dir", dir)
 	unit, err := os.ReadFile(s.unitPath())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `"--debug" "--profile-dir" "` + dir + `" "--memory-limit" "512MB"`
+	want := `"--debug" "--profile-dir" "` + dir + `"`
 	if !strings.Contains(string(unit), want) {
 		t.Errorf("unit lacks %s:\n%s", want, unit)
 	}

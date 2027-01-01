@@ -1,19 +1,13 @@
 package cli
 
 import (
-	"context"
-	"crypto/sha256"
-	"database/sql"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"time"
 
-	"github.com/brandonbosch/chatstrata/v2/internal/label"
 	"github.com/brandonbosch/chatstrata/v2/internal/obslog"
-	"github.com/brandonbosch/chatstrata/v2/internal/redactions"
+	"github.com/brandonbosch/chatstrata/v2/internal/project"
 	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
@@ -29,236 +23,98 @@ func runRebuild(e *env, args []string) error {
 	if err != nil {
 		return err
 	}
-	logPath := logDir(dbPath)
+	logPath := store.LogDir(dbPath)
 	if _, err := os.Stat(filepath.Join(logPath, "identity.json")); err != nil {
 		return fmt.Errorf("no observation log at %s to rebuild from", logPath)
 	}
-
-	// Hold the current archive's write lock for the whole rebuild, so the
-	// daemon or another writer can't be using the file that gets replaced.
-	old, err := store.OpenForReplace(e.ctx, dbPath)
+	// Held for the whole rebuild, so nothing else writes the log or the
+	// database that gets replaced.
+	lock, err := lockArchive(e, dbPath)
 	if err != nil {
-		if lockConflict(err) {
-			return fmt.Errorf("rebuild: another process has %s open for writing (the background daemon, an ingest or sync run, or a Python/notebook session); stop it and try again: %w", dbPath, err)
-		}
-		return fmt.Errorf("rebuild: open %s (to rebuild over an archive DuckDB can't open, move it aside first): %w", dbPath, err)
+		return fmt.Errorf("rebuild: %w", err)
 	}
-	swapped := false
-	defer func() {
-		if !swapped {
-			_ = old.Close()
-		}
-	}()
-
-	// Build next to the archive, then swap it in, so a failed rebuild leaves
-	// the current archive untouched.
-	tmp := dbPath + ".rebuild"
-	for _, p := range []string{tmp, tmp + ".wal"} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-	}
+	defer lock.Release()
 	_, _ = fmt.Fprintf(e.stdout, "Rebuilding %s from %s...\n", dbPath, logPath)
-	s, err := store.Open(e.ctx, tmp)
+	return rebuildLocked(e, lock)
+}
+
+func rebuildLocked(e *env, lock *store.Lock) error {
+	stats, err := buildArchive(e, lock)
 	if err != nil {
+		return fmt.Errorf("rebuild: %w", err)
+	}
+	_, _ = fmt.Fprintf(e.stdout, "Done. Segments: %d  Conversations: %d  Kept in log only (source not in the Go version yet): %d  Failed: %d  Redacted: %d  Labels: %d\n",
+		stats.Segments, stats.Stored, stats.Unported, stats.Failed, stats.Redacted, stats.Labels)
+	return nil
+}
+
+// ensureBuilt builds the database when it is missing and the log holds
+// content. Opening an empty database instead would lose the record of what
+// was already collected, and every conversation would be logged again.
+func ensureBuilt(e *env, lock *store.Lock) error {
+	dbPath := lock.Path()
+	ok, err := store.Exists(dbPath)
+	if err != nil || ok || !store.LogHasSegments(store.LogDir(dbPath)) {
 		return err
+	}
+	_, _ = fmt.Fprintf(e.stderr, "Building %s from the observation log (the first run of this version, or the database was removed). This happens once.\n", dbPath)
+	start := time.Now()
+	stats, err := buildArchive(e, lock)
+	if err != nil {
+		return fmt.Errorf("build the archive database from %s: %w", store.LogDir(dbPath), err)
+	}
+	_, _ = fmt.Fprintf(e.stderr, "Built in %s: %d conversations, %d failed.\n",
+		time.Since(start).Round(time.Second), stats.Stored, stats.Failed)
+	return nil
+}
+
+// buildArchive builds a new database from the log beside the locked archive
+// and installs it, so that a failure leaves the archive as it was.
+func buildArchive(e *env, lock *store.Lock) (stats project.Stats, err error) {
+	dbPath := lock.Path()
+	tmp := dbPath + ".rebuild"
+	store.RemoveBuild(tmp)
+	s, err := store.OpenBuild(e.ctx, tmp)
+	if err != nil {
+		return stats, err
 	}
 	s.RawEvents = rawEventsEnabled(e)
-	l, err := obslog.Open(logPath)
-	if err != nil {
-		_ = s.Close()
-		return err
-	}
-	a := &archive{store: s, log: l}
-	a.proj, err = newProjector(s, l)
-	if err != nil {
-		_ = s.Close()
-		return err
-	}
-	a.proj.RedactionsDir = redactions.Dir(dbPath)
-	a.proj.LabelsDir = label.Dir(dbPath)
-	stats, err := a.proj.CatchUp(e.ctx, true, e.stderr)
-	if err == nil {
-		err = s.Checkpoint(e.ctx)
-	}
+	stats, err = func() (project.Stats, error) {
+		l, err := obslog.Open(store.LogDir(dbPath))
+		if err != nil {
+			return stats, err
+		}
+		proj, err := newProjector(s, l, dbPath)
+		if err != nil {
+			return stats, err
+		}
+		proj.Progress = func(done, total int) {
+			_, _ = fmt.Fprintf(e.stderr, "  %d of %d conversations\n", done, total)
+		}
+		built, err := proj.CatchUp(e.ctx, true, e.stderr)
+		if err != nil {
+			return built, err
+		}
+		return built, s.Analyze(e.ctx)
+	}()
 	if cerr := s.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
-		return fmt.Errorf("rebuild: %w", err)
+		store.RemoveBuild(tmp)
+		return stats, err
 	}
-
-	swapped = true
-	if err := old.ReplaceWith(e.ctx, tmp); err != nil {
-		return fmt.Errorf("rebuild: swap in %s: %w", tmp, err)
-	}
-	_, _ = fmt.Fprintf(e.stdout, "Done. Segments: %d  Conversations: %d  Kept in log only (source not in the Go version yet): %d  Failed: %d  Redacted: %d  Labels: %d\n",
-		stats.Segments, stats.Stored, stats.Unported, stats.Failed, stats.Redacted, stats.Labels)
-	if !stats.Reindexed {
-		_, _ = fmt.Fprintln(e.stdout, "Run `chatstrata reindex` to rebuild the search index.")
-	}
-	return nil
+	return stats, store.Install(e.ctx, lock, tmp)
 }
 
 func runImportLegacy(e *env, args []string) error {
-	fs := newFlagSet(e, "import-legacy", "import-legacy [PYTHON_ARCHIVE] [--db PATH] [--raw-events]\n\nPYTHON_ARCHIVE defaults to the Python app's archive: $CHATSTRATA_DB, else chatstrata.duckdb in the data directory.")
-	db := fs.String("db", "", "Override the database path.")
-	rawEvents := fs.Bool("raw-events", false, "Store raw source events in the projection (default off; the observation log keeps them).")
-	positional, err := parse(fs, args)
+	fs := newFlagSet(e, "import-legacy", "import-legacy")
+	db := fs.String("db", "", "Ignored.")
+	rawEvents := fs.Bool("raw-events", false, "Ignored.")
+	_, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	e.rawEvents = *rawEvents
-	if len(positional) > 1 {
-		return usageError{"expected at most one path, the Python-era chatstrata.duckdb"}
-	}
-	var legacyPath string
-	if len(positional) == 1 {
-		legacyPath = positional[0]
-	} else if legacyPath, err = pythonArchivePath(); err != nil {
-		return err
-	}
-	legacyPath, err = filepath.Abs(legacyPath)
-	if err != nil {
-		return err
-	}
-	if _, err := os.Stat(legacyPath); err != nil {
-		return fmt.Errorf("python archive: %w", err)
-	}
-
-	a, err := openArchive(e, *db)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = a.Close() }()
-	if own, _ := filepath.Abs(a.store.Path); own == legacyPath {
-		return usageError{"that is this archive; pass the Python archive (chatstrata.duckdb)"}
-	}
-
-	obs, already, err := readLegacy(e.ctx, a, legacyPath)
-	if err != nil {
-		return err
-	}
-	if _, err := a.log.Append(obs); err != nil {
-		return err
-	}
-	stats, err := a.proj.CatchUp(e.ctx, false, e.stderr)
-	if err != nil {
-		return err
-	}
-	_, _ = fmt.Fprintf(e.stdout, "Done. Imported: %d conversations  Already imported: %d  Kept in log only (source not in the Go version yet): %d  Failed: %d\n",
-		len(obs), already, stats.Unported, stats.Failed)
-	_, _ = fmt.Fprintf(e.stdout, "Database: %s\n", a.store.Path)
-	return nil
-}
-
-// readLegacy turns each conversation of a Python archive into a snapshot
-// observation built from its raw_events: the transcript lines as Python
-// stored them (re-serialized JSON), so history whose source files are gone
-// survives. Conversations already imported with identical content are skipped.
-func readLegacy(ctx context.Context, a *archive, path string) ([]*obslog.Observation, int, error) {
-	if _, err := os.Stat(path); err != nil {
-		return nil, 0, fmt.Errorf("open %s: %w", path, err)
-	}
-	legacy, err := sql.Open("duckdb", path+"?access_mode=READ_ONLY")
-	if err != nil {
-		return nil, 0, err
-	}
-	defer func() { _ = legacy.Close() }()
-
-	convs, err := legacy.QueryContext(ctx, `
-		SELECT source_id, source_native_id, raw_path, project FROM conversations
-		ORDER BY source_id, source_native_id`)
-	if err != nil {
-		return nil, 0, fmt.Errorf("read %s (is the Python app writing to it?): %w", path, err)
-	}
-	defer func() { _ = convs.Close() }()
-	type conv struct {
-		source, native   string
-		rawPath, project sql.NullString
-	}
-	var list []conv
-	for convs.Next() {
-		var c conv
-		if err := convs.Scan(&c.source, &c.native, &c.rawPath, &c.project); err != nil {
-			return nil, 0, err
-		}
-		list = append(list, c)
-	}
-	if err := convs.Err(); err != nil {
-		return nil, 0, err
-	}
-
-	var out []*obslog.Observation
-	already := 0
-	for _, c := range list {
-		var b strings.Builder
-		err := func() error {
-			rows, err := legacy.QueryContext(ctx, `
-				SELECT payload::VARCHAR FROM raw_events
-				WHERE source_id = ? AND source_native_conversation_id = ?
-				ORDER BY line_number`, c.source, c.native)
-			if err != nil {
-				return err
-			}
-			defer func() { _ = rows.Close() }()
-			for rows.Next() {
-				var line string
-				if err := rows.Scan(&line); err != nil {
-					return err
-				}
-				b.WriteString(line)
-				b.WriteByte('\n')
-			}
-			return rows.Err()
-		}()
-		if err != nil {
-			return nil, 0, err
-		}
-		if b.Len() == 0 {
-			continue
-		}
-		content := []byte(b.String())
-		sum := sha256.Sum256(content)
-		key := obslog.Key{Source: c.source, Locator: c.native}
-		dup, err := a.store.HasLegacyObservation(ctx, key, hex.EncodeToString(sum[:]))
-		if err != nil {
-			return nil, 0, err
-		}
-		if dup {
-			already++
-			continue
-		}
-		out = append(out, &obslog.Observation{
-			Source:      c.source,
-			Locator:     c.native,
-			Kind:        obslog.Snapshot,
-			Legacy:      true,
-			Path:        c.rawPath.String,
-			ProjectHint: c.project.String,
-			Content:     content,
-		})
-	}
-	return out, already, nil
-}
-
-// pythonArchivePath is where the Python app keeps its archive by default
-// (chatstrata/core/db.py): $CHATSTRATA_DB, else chatstrata.duckdb in the same
-// data directory the Go app uses.
-func pythonArchivePath() (string, error) {
-	if p := os.Getenv("CHATSTRATA_DB"); p != "" {
-		if rest, ok := strings.CutPrefix(p, "~/"); ok {
-			home, err := os.UserHomeDir()
-			if err != nil {
-				return "", err
-			}
-			p = filepath.Join(home, rest)
-		}
-		return p, nil
-	}
-	dir, err := store.DataDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "chatstrata.duckdb"), nil
+	_, _ = *db, *rawEvents
+	return usageError{"this version can't read DuckDB archives, so import-legacy was removed. Import the Python archive with chatstrata v2.1.1, then upgrade: what it imports is kept in the observation log and carries over"}
 }

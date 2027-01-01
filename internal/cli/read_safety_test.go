@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/store"
@@ -27,30 +24,19 @@ func TestQueriesCannotReadOutsideArchive(t *testing.T) {
 	if err := os.WriteFile(sentinel, []byte(secret), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		_, _ = fmt.Fprintln(w, "value\nsynthetic")
-	}))
-	defer srv.Close()
 	for _, sql := range []string{
-		"SELECT content FROM read_text('" + sentinel + "')",
-		"SELECT * FROM read_csv('" + sentinel + "')",
-		"SELECT * FROM glob('" + filepath.Dir(sentinel) + "/*')",
-		"SELECT * FROM read_csv('" + srv.URL + "/data.csv')",
-		"SELECT * FROM query('SELECT content FROM read_text(''" + sentinel + "'')')",
+		"SELECT readfile('" + sentinel + "')",
+		"SELECT load_extension('" + sentinel + "')",
+		"ATTACH '" + sentinel + "' AS other",
 	} {
 		out := callText(t, cs, "query", map[string]any{"sql": sql})
 		var result map[string]any
 		if err := json.Unmarshal([]byte(out), &result); err != nil || result["error"] == nil || strings.Contains(out, secret) {
-			t.Errorf("MCP permitted external read %q: %s", sql, out)
+			t.Errorf("MCP permitted %q: %s", sql, out)
 		}
 		if out, err := runErr("query", sql, "--db", db); err == nil || strings.Contains(out, secret) {
-			t.Errorf("CLI permitted external read %q: %s", sql, out)
+			t.Errorf("CLI permitted %q: %s", sql, out)
 		}
-	}
-	if requests.Load() != 0 {
-		t.Fatalf("queries made %d network requests", requests.Load())
 	}
 	// Enforcement must survive bypassing the SQL keyword validator entirely.
 	s, err := store.OpenReadOnly(context.Background(), db)
@@ -58,8 +44,26 @@ func TestQueriesCannotReadOutsideArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = s.Close() }()
-	if _, err := s.Conn().ExecContext(context.Background(), "SET enable_external_access = true"); err == nil {
-		t.Fatal("read connection allowed re-enabling external access")
+	if err := s.Restrict(); err != nil {
+		t.Fatal(err)
+	}
+	copyTo := filepath.Join(t.TempDir(), "copy.sqlite")
+	for _, sql := range []string{
+		"PRAGMA query_only = OFF",
+		"PRAGMA journal_mode = DELETE",
+		"ATTACH '" + copyTo + "' AS other",
+		"VACUUM INTO '" + copyTo + "'",
+		"DELETE FROM conversations",
+		"CREATE TEMP TABLE t (x)",
+		"BEGIN IMMEDIATE",
+		"SELECT load_extension('x')",
+	} {
+		if _, err := s.Conn().ExecContext(context.Background(), sql); err == nil {
+			t.Errorf("read connection allowed %q", sql)
+		}
+	}
+	if _, err := os.Stat(copyTo); err == nil {
+		t.Error("read connection wrote another file")
 	}
 	out := callText(t, cs, "query", map[string]any{"sql": "PRAGMA table_info('conversations')"})
 	if !strings.Contains(out, `"row_count"`) || strings.Contains(out, `"error"`) {
@@ -67,40 +71,21 @@ func TestQueriesCannotReadOutsideArchive(t *testing.T) {
 	}
 }
 
-func TestMCPResponseBudget(t *testing.T) {
+// A query that reaches the reader's memory cap is an error, not a crash.
+func TestQueryBeyondMemoryCap(t *testing.T) {
 	root, db := fixture(t)
 	run(t, "ingest", "claude_code", "--path", root, "--db", db)
 	cs := connectMCP(t, db)
-	for _, tc := range []struct {
-		name, sql string
-		wantRows  int
-	}{
-		{"huge single row", "SELECT repeat('x', 600000) AS value", 0},
-		{"escaped single row", "SELECT repeat(chr(34), 300000) AS value", 0},
-		{"keep small prefix", "SELECT CASE WHEN i = 0 THEN 'small' ELSE repeat('x', 600000) END AS value FROM range(2) t(i) ORDER BY i", 1},
-		{"row limit", "SELECT i FROM range(501) t(i)", 500},
-		{"cumulative bytes", "SELECT repeat('x', 2000) AS value FROM range(500)", -1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			out := callText(t, cs, "query", map[string]any{"sql": tc.sql})
-			var result queryResult
-			if err := json.Unmarshal([]byte(out), &result); err != nil {
-				t.Fatal(err)
-			}
-			if len(out) > maxResultBytes || !result.Truncated || result.Note == "" {
-				t.Fatalf("budget not enforced: %d bytes, %d rows, truncated=%v", len(out), result.RowCount, result.Truncated)
-			}
-			if tc.wantRows >= 0 && result.RowCount != tc.wantRows {
-				t.Errorf("rows=%d, want %d", result.RowCount, tc.wantRows)
-			}
-			if tc.wantRows < 0 && (result.RowCount == 0 || result.RowCount >= 500) {
-				t.Errorf("did not retain bounded row prefix: %d", result.RowCount)
-			}
-			cli := run(t, "query", tc.sql, "--db", db, "--json")
-			if len(cli) > maxResultBytes || !json.Valid([]byte(cli)) {
-				t.Errorf("CLI response not bounded valid JSON: %d bytes", len(cli))
-			}
-		})
+	const hog = "SELECT zeroblob(120000000) AS a, zeroblob(120000000) AS b, zeroblob(120000000) AS c"
+	out := callText(t, cs, "query", map[string]any{"sql": hog})
+	if !strings.Contains(out, "more than the 256 MB") {
+		t.Errorf("MCP: %.300s", out)
+	}
+	if _, err := runErr("query", hog, "--db", db); err == nil || !strings.Contains(err.Error(), "memory") {
+		t.Errorf("CLI: %v", err)
+	}
+	if out := callText(t, cs, "query", map[string]any{"sql": "SELECT 1 AS n"}); !strings.Contains(out, `"n":1`) {
+		t.Errorf("server after the cap: %s", out)
 	}
 }
 
@@ -124,7 +109,7 @@ func TestConcurrentMCPQueries(t *testing.T) {
 				return
 			}
 			text, ok := res.Content[0].(*mcp.TextContent)
-			if !ok || !strings.Contains(text.Text, `"n": 2`) || strings.Contains(text.Text, `"error"`) {
+			if !ok || !strings.Contains(text.Text, `"n":2`) || strings.Contains(text.Text, `"error"`) {
 				errors <- fmt.Errorf("concurrent query failed: %v", res.Content)
 			}
 		}()

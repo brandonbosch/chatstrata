@@ -73,13 +73,12 @@ chatstrata query "select source_id, kind, redacted, observed_at
 ```
 
 The newest local observations must have `redacted = true`. To prove the bytes
-rather than the flag, rebuild into a scratch archive and inspect a sampled
-record; the log segment itself contains markers, not plaintext:
+rather than the flag, rebuild and query; the log segments themselves contain
+markers, not plaintext:
 
 ```sh
-chatstrata rebuild --db /tmp/redacted-check.duckdb
-chatstrata query --db /tmp/redacted-check.duckdb \
-  "select count(*) from content_blocks where text like '%[REDACTED:%'"
+chatstrata rebuild
+chatstrata query "select count(*) from content_blocks where text like '%[REDACTED:%'"
 ```
 
 MCP clients that still launch the retired Python `chatstrata-mcp` see the
@@ -125,7 +124,7 @@ working.
    the database.
 2. On one device, create a fresh archive (new `--db` path) and collect with the
    `collect = true` policy:
-   `chatstrata ingest --auto --db /path/chatstrata-go-new.duckdb`.
+   `chatstrata ingest --auto --db /path/chatstrata-go-new.sqlite`.
 3. Audit the result: `chatstrata redact scan --db …` should find nothing the
    policy still needs to add, and `observations.redacted` should cover every
    new observation.

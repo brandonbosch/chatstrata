@@ -2,86 +2,55 @@ package store
 
 import (
 	"context"
-	"crypto/md5"
 	"database/sql"
-	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	"time"
+	"slices"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 )
 
-// dropRawEvents removes the projection copies of a conversation's raw events.
-// The observation log still holds the source bytes (ADR 0011).
-func (s *Store) dropRawEvents(ctx context.Context, source, nativeID string) error {
-	if _, err := s.conn.ExecContext(ctx, `
-		DELETE FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ?`,
-		source, nativeID); err != nil {
-		return fmt.Errorf("remove raw events of %s: %w", nativeID, err)
+// removeChanged deletes the stored rows of a conversation from the first one
+// that differs from rows, and returns how many leading messages and raw
+// events stay.
+func (s *Store) removeChanged(ctx context.Context, source string, conv *model.Conversation, rows *convRows) (keep, keepEvents int, err error) {
+	keep, stored, err := s.storedMessagePrefix(ctx, rows)
+	if err != nil {
+		return 0, 0, fmt.Errorf("compare messages: %w", err)
 	}
-	return nil
-}
-
-func md5Hex(b []byte) string {
-	sum := md5.Sum(b)
-	return hex.EncodeToString(sum[:])
-}
-
-type storedBlock struct {
-	id, typ             string
-	textPresent         bool
-	textMD5             string
-	toolName, toolUseID sql.NullString
-	payloadPresent      bool
-	payloadMD5          string
-}
-
-type storedMessage struct {
-	id        string
-	nativeID  sql.NullString
-	parent    sql.NullString
-	role      string
-	model     sql.NullString
-	createdAt *time.Time
-	metadata  sql.NullString
-	blocks    []storedBlock
-}
-
-func (m *storedMessage) equal(o *messageRow) bool {
-	if m.id != o.id || m.nativeID != o.nativeID || m.parent != o.parent || m.role != o.role ||
-		m.model != o.model || m.metadata != o.metadata || len(m.blocks) != len(o.blocks) {
-		return false
-	}
-	if (m.createdAt == nil) != (o.createdAt == nil) || m.createdAt != nil && !m.createdAt.Equal(*o.createdAt) {
-		return false
-	}
-	for i := range m.blocks {
-		b, exp := &m.blocks[i], &o.blocks[i]
-		if b.id != exp.id || b.typ != exp.typ || b.textPresent != exp.text.Valid ||
-			b.toolName != exp.toolName || b.toolUseID != exp.toolUseID || b.payloadPresent != exp.payload.Valid {
-			return false
-		}
-		if b.textPresent && b.textMD5 != md5Hex([]byte(exp.text.String)) {
-			return false
-		}
-		if b.payloadPresent && b.payloadMD5 != md5Hex([]byte(exp.payload.String)) {
-			return false
+	if keep < stored {
+		const tail = `message_id IN (SELECT id FROM messages WHERE conversation_id = ? AND sequence_index >= ?)`
+		for _, q := range []string{
+			`DELETE FROM message_embeddings WHERE ` + tail,
+			`DELETE FROM attachments WHERE ` + tail,
+			`DELETE FROM content_blocks WHERE ` + tail,
+			`DELETE FROM messages WHERE conversation_id = ? AND sequence_index >= ?`,
+		} {
+			if _, err := s.Exec(ctx, q, rows.convID, keep); err != nil {
+				return 0, 0, fmt.Errorf("remove changed messages: %w", err)
+			}
 		}
 	}
-	return true
+	// Without RawEvents, rows has none and any stored ones go (ADR 0011).
+	if s.RawEvents {
+		if keepEvents, err = s.storedEventPrefix(ctx, source, conv, rows); err != nil {
+			return 0, 0, fmt.Errorf("compare raw events: %w", err)
+		}
+	}
+	if _, err := s.Exec(ctx, `
+		DELETE FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ?
+		AND coalesce(line_number >= ?, true)`, source, conv.SourceNativeID, keepEvents); err != nil {
+		return 0, 0, fmt.Errorf("remove changed raw events: %w", err)
+	}
+	return keep, keepEvents, nil
 }
 
 // storedMessagePrefix returns how many leading messages (with their blocks)
-// are stored exactly as rows would store them, and how many are stored. Large
-// text and payload columns are compared by SQL md5 so stored content does not
-// have to be copied into Go for the comparison.
+// are stored exactly as rows would store them, and how many are stored.
 func (s *Store) storedMessagePrefix(ctx context.Context, rows *convRows) (keep, stored int, err error) {
 	q, err := s.conn.QueryContext(ctx, `
 		SELECT m.sequence_index, m.id, m.source_native_id, m.parent_message_id,
-		       m.role, m.model, m.created_at, m.metadata::VARCHAR,
-		       cb.id, cb.type, cb.text IS NOT NULL, md5(cb.text),
-		       cb.tool_name, cb.tool_use_id, cb.payload IS NOT NULL, md5(cb.payload::VARCHAR)
+		       m.role, m.model, m.created_at, m.metadata,
+		       cb.id, cb.type, cb.text, cb.tool_name, cb.tool_use_id, cb.payload
 		FROM messages m
 		LEFT JOIN content_blocks cb ON cb.message_id = m.id
 		WHERE m.conversation_id = ?
@@ -92,46 +61,36 @@ func (s *Store) storedMessagePrefix(ctx context.Context, rows *convRows) (keep, 
 	defer func() { _ = q.Close() }()
 
 	matching := true
-	var cur *storedMessage
+	var cur *messageRow
 	finish := func() {
 		if cur == nil {
 			return
 		}
-		if matching && stored < len(rows.messages) && cur.equal(&rows.messages[stored]) {
+		if matching = matching && stored < len(rows.messages) && cur.equal(&rows.messages[stored]); matching {
 			keep++
-		} else {
-			matching = false
 		}
 		stored++
 		cur = nil
 	}
 	for q.Next() {
 		var seq int
-		var m storedMessage
-		var created sql.NullTime
-		var blockID, blockType, textMD5, payloadMD5 sql.NullString
-		var textPresent, payloadPresent bool
-		var b storedBlock
-		if err := q.Scan(&seq, &m.id, &m.nativeID, &m.parent, &m.role, &m.model, &created, &m.metadata,
-			&blockID, &blockType, &textPresent, &textMD5, &b.toolName, &b.toolUseID,
-			&payloadPresent, &payloadMD5); err != nil {
+		var m messageRow
+		var id, typ sql.NullString
+		var b blockRow
+		if err := q.Scan(&seq, &m.id, &m.nativeID, &m.parent, &m.role, &m.model, &m.createdAt, &m.metadata,
+			&id, &typ, &b.text, &b.toolName, &b.toolUseID, &b.payload); err != nil {
 			return 0, 0, err
 		}
 		if cur == nil || seq != stored {
 			finish()
 			if seq != stored { // a gap: nothing after it can be kept
 				matching = false
-			}
-			if created.Valid {
-				t := created.Time.UTC()
-				m.createdAt = &t
+				stored = seq
 			}
 			cur = &m
 		}
-		if blockID.Valid {
-			b.id, b.typ = blockID.String, blockType.String
-			b.textPresent, b.textMD5 = textPresent, textMD5.String
-			b.payloadPresent, b.payloadMD5 = payloadPresent, payloadMD5.String
+		if id.Valid {
+			b.id, b.typ = id.String, typ.String
 			cur.blocks = append(cur.blocks, b)
 		}
 	}
@@ -139,43 +98,57 @@ func (s *Store) storedMessagePrefix(ctx context.Context, rows *convRows) (keep, 
 	return keep, stored, q.Err()
 }
 
+func (m *messageRow) equal(o *messageRow) bool {
+	return m.id == o.id && m.nativeID == o.nativeID && m.parent == o.parent && m.role == o.role &&
+		m.model == o.model && m.createdAt == o.createdAt && m.metadata == o.metadata &&
+		slices.Equal(m.blocks, o.blocks)
+}
+
 // storedEventPrefix returns how many leading raw events are stored exactly as
-// rows would store them, and how many are stored. Payloads are compared by
-// SQL md5 so the stored raw JSON does not have to be copied into Go.
-func (s *Store) storedEventPrefix(ctx context.Context, source string, conv *model.Conversation, rows *convRows) (keep, stored int, err error) {
+// rows would store them.
+func (s *Store) storedEventPrefix(ctx context.Context, source string, conv *model.Conversation, rows *convRows) (keep int, err error) {
 	q, err := s.conn.QueryContext(ctx, `
-		SELECT line_number, id, raw_path, payload IS NOT NULL, md5(payload::VARCHAR) FROM raw_events
+		SELECT line_number, id, raw_path, payload FROM raw_events
 		WHERE source_id = ? AND source_native_conversation_id = ?
 		ORDER BY line_number`, source, conv.SourceNativeID)
 	if err != nil {
-		return 0, 0, err
+		return 0, err
 	}
 	defer func() { _ = q.Close() }()
-	matching := true
 	for q.Next() {
 		var line sql.NullInt64
 		var id string
-		var path sql.NullString
-		var hasPayload bool
-		var payloadMD5 sql.NullString
-		if err := q.Scan(&line, &id, &path, &hasPayload, &payloadMD5); err != nil {
-			return 0, 0, err
+		var path, payload sql.NullString
+		if err := q.Scan(&line, &id, &path, &payload); err != nil {
+			return 0, err
 		}
-		matching = matching && line.Valid && int(line.Int64) == stored && stored < len(conv.RawEvents) &&
-			id == rawEventID(rows.convID, stored) && path.Valid && path.String == conv.RawPath && hasPayload
-		if matching {
-			// The driver stores a JSON column as json.Marshal renders it
-			// (compacted), so compare with that rather than the original bytes.
-			want, err := json.Marshal(conv.RawEvents[stored])
-			if err != nil {
-				return 0, 0, fmt.Errorf("encode raw event %d: %w", stored, err)
-			}
-			matching = payloadMD5.Valid && payloadMD5.String == md5Hex(want)
+		if !line.Valid || int(line.Int64) != keep || keep >= len(rows.events) ||
+			id != rawEventID(rows.convID, keep) || path.String != conv.RawPath || payload.String != rows.events[keep] {
+			break
 		}
-		if matching {
-			keep++
-		}
-		stored++
+		keep++
 	}
-	return keep, stored, q.Err()
+	return keep, q.Err()
+}
+
+// deleteConversation removes a conversation and everything under it.
+func (s *Store) deleteConversation(ctx context.Context, source, nativeID, convID string) error {
+	const inConversation = `message_id IN (SELECT id FROM messages WHERE conversation_id = ?)`
+	for _, q := range []string{
+		`DELETE FROM divergences WHERE conversation_id = ?`,
+		`DELETE FROM evidence_state WHERE conversation_id = ?`,
+		`DELETE FROM git_evidence WHERE conversation_id = ?`,
+		`DELETE FROM check_runs WHERE conversation_id = ?`,
+		`DELETE FROM message_embeddings WHERE ` + inConversation,
+		`DELETE FROM attachments WHERE ` + inConversation,
+		`DELETE FROM content_blocks WHERE ` + inConversation,
+		`DELETE FROM messages WHERE conversation_id = ?`,
+		`DELETE FROM conversations WHERE id = ?`,
+	} {
+		if _, err := s.Exec(ctx, q, convID); err != nil {
+			return err
+		}
+	}
+	_, err := s.Exec(ctx, `DELETE FROM raw_events WHERE source_id = ? AND source_native_conversation_id = ?`, source, nativeID)
+	return err
 }

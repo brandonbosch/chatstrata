@@ -18,7 +18,7 @@ func fixtureDB(t *testing.T) string {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "state.db")
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", "file:"+path+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func fixtureDB(t *testing.T) string {
 
 func execDB(t *testing.T, path, query string) {
 	t.Helper()
-	db, err := sql.Open("sqlite3", path)
+	db, err := sql.Open("sqlite3", "file:"+path+"?_pragma=foreign_keys(0)")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,24 @@
         "internal/cli"
       ]
     },
+    "internal/catalog": {
+      "may_use": [
+        "internal/store"
+      ]
+    },
+    "internal/query": {
+      "may_use": [
+        "internal/catalog",
+        "internal/sqldialect",
+        "internal/store"
+      ]
+    },
+    "internal/search": {
+      "may_use": [
+        "internal/query",
+        "internal/store"
+      ]
+    },
     "internal/analysis": {
       "may_use": []
     },
@@ -121,10 +139,15 @@
         "internal/jsonwrite",
         "internal/model",
         "internal/obslog",
+        "internal/redact",
+        "internal/sqlfunc",
         "internal/store/migrations"
       ]
     },
     "internal/store/migrations": {
+      "may_use": []
+    },
+    "internal/sqlfunc": {
       "may_use": []
     },
     "internal/tools/*": {
@@ -147,12 +170,13 @@
       ],
       "reason": "command wiring lives in internal/cli; everything else uses the API it exposes"
     },
-    "github.com/duckdb/duckdb-go/v2": {
+    "github.com/ncruces/go-sqlite3*": {
       "modules": [
         "internal/store",
-        "internal/tools/*"
+        "internal/sqlfunc",
+        "internal/sources/srcutil"
       ],
-      "reason": "DuckDB is an implementation detail of internal/store; project and the analysis layer go through it, so a swap touches one package"
+      "reason": "SQLite is an implementation detail of internal/store (and of reading sources that keep their own SQLite files); everything else goes through it"
     },
     "github.com/baum-ai/goredact": {
       "modules": [

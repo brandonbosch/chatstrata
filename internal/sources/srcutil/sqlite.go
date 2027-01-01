@@ -7,8 +7,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"strings"
 
-	_ "github.com/mattn/go-sqlite3" // SQLite driver for database-backed sources
+	_ "github.com/ncruces/go-sqlite3/driver" // SQLite driver for database-backed sources
 
 	"github.com/brandonbosch/chatstrata/v2/internal/jsonwrite"
 )
@@ -16,7 +18,16 @@ import (
 // OpenSQLite opens a source's SQLite database read-only, so collecting can
 // never change the live store.
 func OpenSQLite(path string) (*sql.DB, error) {
-	u := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	if abs = filepath.ToSlash(abs); !strings.HasPrefix(abs, "/") {
+		abs = "/" + abs // a Windows drive letter
+	}
+	// The time format keeps the driver from turning text that looks like a
+	// timestamp into one, which would change the bytes the collector logs.
+	u := url.URL{Scheme: "file", Path: abs, RawQuery: url.Values{"mode": {"ro"}, "_timefmt": {"2006-01-02 15:04:05.999999999-07:00"}}.Encode()}
 	db, err := sql.Open("sqlite3", u.String())
 	if err != nil {
 		return nil, err

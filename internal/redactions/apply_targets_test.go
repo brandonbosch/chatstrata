@@ -2,154 +2,52 @@ package redactions
 
 import (
 	"context"
-	"fmt"
+	"os"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/brandonbosch/chatstrata/v2/internal/model"
 	"github.com/brandonbosch/chatstrata/v2/internal/redact"
+	"github.com/brandonbosch/chatstrata/v2/internal/store"
 )
 
-func TestApplyTargetsSelection(t *testing.T) {
-	ctx := context.Background()
-	s := openTestStore(t)
-	stmts := []struct {
-		q    string
-		args []any
-	}{
-		{`INSERT INTO sources (id, name) VALUES ('test', 'Test')`, nil},
-		{`INSERT INTO conversations (id, source_id, source_native_id, title, project, message_count)
-		  VALUES ('conv1', 'test', 'c1', 'mail alice@example.com', 'proj', 1),
-		         ('conv2', 'test', 'c2', NULL, 'proj', 1)`, nil},
-		{`INSERT INTO messages (id, conversation_id, role, sequence_index)
-		  VALUES ('msg1', 'conv1', 'user', 0), ('msg2', 'conv2', 'user', 0)`, nil},
-		{`INSERT INTO content_blocks (id, message_id, block_index, type, text, payload)
-		  VALUES ('block1', 'msg1', 0, 'text', 'alice@example.com', NULL),
-		         ('block2', 'msg2', 0, 'text', 'bob@example.com', NULL)`, nil},
-		{`INSERT INTO raw_events (id, source_id, source_native_conversation_id, line_number, payload)
-		  VALUES ('raw1', 'test', 'c1', 1, ?::JSON), ('raw2', 'test', 'c2', 1, ?::JSON)`,
-			[]any{`{"text":"carol@example.com"}`, `{"text":"dave@example.com"}`}},
+func emailConv(blocks ...string) *model.Conversation {
+	conv := &model.Conversation{
+		SourceNativeID: "c1",
+		Title:          model.Ptr("mail alice@example.com"),
+		RawPath:        "/logs/c1.jsonl",
 	}
-	for _, stmt := range stmts {
-		if _, err := s.Conn().ExecContext(ctx, stmt.q, stmt.args...); err != nil {
-			t.Fatalf("%s: %v", stmt.q, err)
-		}
+	for i, text := range blocks {
+		conv.Messages = append(conv.Messages, model.Message{
+			Role: model.RoleUser,
+			Blocks: []model.Block{{Type: model.BlockToolUse, Text: model.Ptr(text),
+				Payload: map[string]any{"n": i, "mail": text}}},
+		})
 	}
-
-	policy := redact.DefaultPolicy()
-	policy.DisableLocalUsername = true
-	engine, err := redact.NewEngine(policy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	records, stats, err := Scan(ctx, s, engine)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if stats.Records != 5 {
-		t.Fatalf("records = %d, stats = %+v", len(records), stats)
-	}
-	dir := Dir(s.Path)
-	if _, err := WriteRun(dir, Header{CreatedAt: time.Time{}, RedactionVersion: engine.Version()}, records); err != nil {
-		t.Fatal(err)
-	}
-
-	selected := map[TargetRef]struct{}{
-		{Kind: TargetBlockText, ID: "block1"}: {},
-	}
-	applied, err := ApplyTargets(ctx, s, dir, selected)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if applied.Applied != 1 {
-		t.Fatalf("scoped apply = %+v", applied)
-	}
-	check := func(id, want string) {
-		t.Helper()
-		var got string
-		if err := s.Conn().QueryRowContext(ctx, `SELECT text FROM content_blocks WHERE id = ?`, id).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if got != want {
-			t.Errorf("%s = %q, want %q", id, got, want)
-		}
-	}
-	check("block1", "[REDACTED:EMAIL]")
-	check("block2", "bob@example.com")
-
-	// An empty selection still indexes the run for audit, but reads nothing.
-	empty, err := ApplyTargets(ctx, s, dir, map[TargetRef]struct{}{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if empty.Applied != 0 || empty.Targets != 0 {
-		t.Fatalf("empty apply = %+v", empty)
-	}
-	var indexed int
-	if err := s.Conn().QueryRowContext(ctx, `SELECT count(*) FROM redactions`).Scan(&indexed); err != nil {
-		t.Fatal(err)
-	}
-	if indexed != len(records) {
-		t.Fatalf("indexed = %d, records = %d", indexed, len(records))
-	}
-	// A second replay must not duplicate audit rows.
-	if _, err := ApplyTargets(ctx, s, dir, map[TargetRef]struct{}{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Conn().QueryRowContext(ctx, `SELECT count(*) FROM redactions`).Scan(&indexed); err != nil {
-		t.Fatal(err)
-	}
-	if indexed != len(records) {
-		t.Fatalf("after second replay indexed = %d, records = %d", indexed, len(records))
-	}
-
-	// The full replay finishes the remaining targets.
-	full, err := Apply(ctx, s, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if full.Applied != 4 {
-		t.Fatalf("full apply = %+v", full)
-	}
-	var payload string
-	if err := s.Conn().QueryRowContext(ctx, `SELECT payload::VARCHAR FROM raw_events WHERE id='raw2'`).Scan(&payload); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(payload, "dave@example.com") || !strings.Contains(payload, "[REDACTED:EMAIL]") {
-		t.Fatalf("raw2 = %q", payload)
-	}
+	return conv
 }
 
-func TestApplyBatchesManyUpdates(t *testing.T) {
+func leaks(t *testing.T, s *store.Store, secret string) int {
+	t.Helper()
+	var n int
+	if err := s.Conn().QueryRowContext(context.Background(), `
+		SELECT (SELECT count(*) FROM content_blocks WHERE instr(coalesce(text, ''), ?1) > 0 OR instr(coalesce(payload, ''), ?1) > 0)
+		     + (SELECT count(*) FROM conversations WHERE instr(coalesce(title, ''), ?1) > 0)
+		     + (SELECT count(*) FROM search_index WHERE search_index MATCH '"' || ?1 || '"')`, secret).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A redacted value stays redacted when its conversation is ingested again,
+// and a run already applied isn't read again.
+func TestApplyThenIngestStaysRedacted(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
-	const n = updateBatchSize + 2
-	stmts := []struct {
-		q    string
-		args []any
-	}{
-		{`INSERT INTO sources (id, name) VALUES ('test', 'Test')`, nil},
-		{`INSERT INTO conversations (id, source_id, source_native_id, project, message_count)
-		  VALUES ('conv1', 'test', 'c1', 'proj', 1)`, nil},
-		{`INSERT INTO messages (id, conversation_id, role, sequence_index)
-		  VALUES ('msg1', 'conv1', 'user', 0)`, nil},
+	if _, err := s.Conn().ExecContext(ctx, `INSERT INTO sources (id, name) VALUES ('test', 'Test')`); err != nil {
+		t.Fatal(err)
 	}
-	for _, stmt := range stmts {
-		if _, err := s.Conn().ExecContext(ctx, stmt.q, stmt.args...); err != nil {
-			t.Fatalf("%s: %v", stmt.q, err)
-		}
-	}
-	var b strings.Builder
-	args := make([]any, 0, n*2)
-	b.WriteString(`INSERT INTO content_blocks (id, message_id, block_index, type, text) VALUES `)
-	for i := 0; i < n; i++ {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(`(?, 'msg1', ?, 'text', 'mail alice@example.com')`)
-		args = append(args, fmt.Sprintf("block-%04d", i), i)
-	}
-	if _, err := s.Conn().ExecContext(ctx, b.String(), args...); err != nil {
+	if _, err := s.Ingest(ctx, "test", emailConv("alice@example.com"), nil); err != nil {
 		t.Fatal(err)
 	}
 	policy := redact.DefaultPolicy()
@@ -163,21 +61,52 @@ func TestApplyBatchesManyUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := Dir(s.Path)
-	if _, err := WriteRun(dir, Header{CreatedAt: time.Time{}, RedactionVersion: engine.Version()}, records); err != nil {
-		t.Fatal(err)
-	}
-	applied, err := Apply(ctx, s, dir)
+	path, err := WriteRun(dir, Header{RedactionVersion: engine.Version()}, records)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied.Applied != n {
-		t.Fatalf("applied = %d, want %d", applied.Applied, n)
-	}
-	var left int
-	if err := s.Conn().QueryRowContext(ctx, `SELECT count(*) FROM content_blocks WHERE text LIKE '%alice@example.com%'`).Scan(&left); err != nil {
+	first, err := Apply(ctx, s, dir)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if left != 0 {
-		t.Fatalf("%d blocks left unredacted", left)
+	if first.Applied != 3 || leaks(t, s, "alice@example.com") != 0 {
+		t.Fatalf("apply = %+v, leaks = %d", first, leaks(t, s, "alice@example.com"))
+	}
+
+	// The source grew: the old values are compared and kept redacted.
+	grown := emailConv("alice@example.com", "nothing here")
+	if _, err := s.Ingest(ctx, "test", grown, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := leaks(t, s, "alice@example.com"); n != 0 {
+		t.Fatalf("%d values show the address after re-ingest", n)
+	}
+	// Rows that are gone and come back are redacted on the way in.
+	if _, err := s.RemoveConversation(ctx, "test", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Ingest(ctx, "test", grown, nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := leaks(t, s, "alice@example.com"); n != 0 {
+		t.Fatalf("%d values show the address after a fresh ingest", n)
+	}
+	var title string
+	if err := s.Conn().QueryRowContext(ctx, `SELECT title FROM conversations`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(title, "[REDACTED:EMAIL]") {
+		t.Fatalf("title = %q", title)
+	}
+
+	if err := os.WriteFile(path, []byte("not a zstd frame"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Apply(ctx, s, dir)
+	if err != nil {
+		t.Fatalf("apply after the run file became unreadable: %v", err)
+	}
+	if again.Runs != 1 || again.Applied != 0 {
+		t.Fatalf("second apply = %+v", again)
 	}
 }

@@ -14,6 +14,9 @@ func (p *Pack) BuildState(row map[string]any) map[string]any {
 		if spec.Unwrap {
 			v = unwrapEnvelope(v)
 		}
+		if n, ok := v.(int64); ok && spec.Bool {
+			v = n != 0
+		}
 		if spec.JSON {
 			v = toJSONString(v, spec.Clip)
 		} else if spec.Clip > 0 {

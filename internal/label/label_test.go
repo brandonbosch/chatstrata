@@ -46,7 +46,7 @@ func fakeOpenAIKey() string {
 func openTestArchive(t *testing.T) (*store.Store, string, string) {
 	t.Helper()
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "chatstrata-go.duckdb")
+	dbPath := filepath.Join(t.TempDir(), "chatstrata-go.sqlite")
 	s, err := store.Open(ctx, dbPath)
 	if err != nil {
 		t.Fatal(err)

@@ -4,6 +4,9 @@ How to sync the Go archive across your machines, and how it works. The design
 is [ADR 0005](../adr/0005-sync-device-logs.md); the log format is in
 [observation-log.md](observation-log.md).
 
+The verification records below date from the DuckDB archive; the database is
+now SQLite ([ADR 0016](../adr/0016-use-sqlite.md)).
+
 ## Setup
 
 **1. Run the relay** on a machine that is usually on (the Linux desktop, a Pi,
@@ -215,9 +218,8 @@ On the relay node: `chatstrata relay --data <dir>` behind
 `tailscale serve --bg http://127.0.0.1:8787`. On device A:
 `chatstrata pair --relay https://<host>.<tailnet>.ts.net` then `sync`. Carry
 the printed join code to B out of band, `chatstrata join <code>` there. Ingest
-on both, `sync` both, then diff `search`/`stats`. Since the gap 1 fix no
-manual `reindex` is needed, once each device has the FTS extension
-(`chatstrata reindex --install-fts` once).
+on both, `sync` both, then diff `search`/`stats`. The search index updates
+itself, so no `reindex` is needed.
 
 ### Cross-tailscale run: echo-1 ↔ omarchy-macbook (2026-10-06)
 

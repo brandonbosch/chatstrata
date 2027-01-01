@@ -1,7 +1,6 @@
 #!/bin/sh
 # Smoke-test a release binary in an empty home directory: it must run,
-# ingest the golden claude_code input, and search it with the embedded
-# full-text extension (no `reindex --install-fts`, no download).
+# ingest the golden claude_code input, and search it.
 #
 #   scripts/smoke-release.sh path/to/chatstrata
 set -eu
@@ -30,13 +29,8 @@ run reindex
 out=$(run search refactor)
 echo "$out"
 case $out in
-*"substring"*) echo "smoke: search fell back to substring matching" >&2; exit 1 ;;
 *"No results"*) echo "smoke: search found nothing" >&2; exit 1 ;;
 esac
-if [ -d "$home/.duckdb" ]; then
-	echo "smoke: the fts extension was installed into ~/.duckdb instead of loaded from the binary" >&2
-	exit 1
-fi
 (
 	cd "$repo"
 	go run ./internal/tools/smokemcp "$bin" "$home"

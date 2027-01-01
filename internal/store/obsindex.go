@@ -40,50 +40,37 @@ func (s *Store) IndexedSegments(ctx context.Context) (map[string]struct{}, error
 // in one transaction. Observations already indexed (the same device and
 // sequence number delivered twice) are ignored. Conversations that gained
 // observations are added to PendingProjections in the same transaction.
-func (s *Store) IndexSegment(ctx context.Context, segment string, obs []IndexedObservation) (err error) {
-	if _, err := s.conn.ExecContext(ctx, "BEGIN TRANSACTION"); err != nil {
-		return err
-	}
-	defer func() {
-		if err != nil {
-			_, _ = s.conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
-		}
-	}()
-	stmt, err := s.conn.PrepareContext(ctx, `
-		INSERT OR IGNORE INTO observations (
-			device_id, device_seq, source_id, scope, locator, kind, byte_offset, length,
-			content_sha256, observed_at, path, project_hint, legacy, redacted, segment, position
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = stmt.Close() }()
-	seen := map[obslog.Key]bool{}
-	for _, o := range obs {
-		res, err := stmt.ExecContext(ctx, o.Device, o.Seq, o.Source, o.Scope, o.Locator, string(o.Kind),
-			o.Offset, o.Length, nullIfEmpty(o.SHA256), o.ObservedAt.UTC(), nullIfEmpty(o.Path),
-			nullIfEmpty(o.ProjectHint), o.Legacy, o.Redacted, o.Location.Segment, o.Location.Position)
-		if err != nil {
-			return fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
-		}
-		if n > 0 && !seen[o.Key()] {
-			seen[o.Key()] = true
-			if _, err := s.conn.ExecContext(ctx, `
-				INSERT OR IGNORE INTO pending_projections (source_id, scope, locator) VALUES (?, ?, ?)`,
-				o.Source, o.Scope, o.Locator); err != nil {
-				return fmt.Errorf("mark %s %s for projection: %w", o.Source, o.Locator, err)
+func (s *Store) IndexSegment(ctx context.Context, segment string, obs []IndexedObservation) error {
+	return s.Atomic(ctx, func() error {
+		seen := map[obslog.Key]bool{}
+		for _, o := range obs {
+			res, err := s.Exec(ctx, `
+				INSERT OR IGNORE INTO observations (
+					device_id, device_seq, source_id, scope, locator, kind, byte_offset, length,
+					content_sha256, observed_at, path, project_hint, legacy, redacted, segment, position
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				o.Device, o.Seq, o.Source, o.Scope, o.Locator, string(o.Kind),
+				o.Offset, o.Length, nullIfEmpty(o.SHA256), TimeOf(&o.ObservedAt), nullIfEmpty(o.Path),
+				nullIfEmpty(o.ProjectHint), o.Legacy, o.Redacted, o.Location.Segment, o.Location.Position)
+			if err != nil {
+				return fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("index observation %s/%d: %w", o.Device, o.Seq, err)
+			}
+			if n > 0 && !seen[o.Key()] {
+				seen[o.Key()] = true
+				if _, err := s.Exec(ctx, `
+					INSERT OR IGNORE INTO pending_projections (source_id, scope, locator) VALUES (?, ?, ?)`,
+					o.Source, o.Scope, o.Locator); err != nil {
+					return fmt.Errorf("mark %s %s for projection: %w", o.Source, o.Locator, err)
+				}
 			}
 		}
-	}
-	if _, err = s.conn.ExecContext(ctx, `INSERT OR IGNORE INTO indexed_segments (segment) VALUES (?)`, segment); err != nil {
+		_, err := s.Exec(ctx, `INSERT OR IGNORE INTO indexed_segments (segment) VALUES (?)`, segment)
 		return err
-	}
-	_, err = s.conn.ExecContext(ctx, "COMMIT")
-	return err
+	})
 }
 
 // ObservationsFor returns a conversation's indexed observations, ordered by
@@ -105,7 +92,7 @@ func (s *Store) ObservationsFor(ctx context.Context, key obslog.Key) ([]IndexedO
 		o.Source, o.Scope, o.Locator = key.Source, key.Scope, key.Locator
 		var kind string
 		var sha, path, hint sql.NullString
-		var observed sql.NullTime
+		var observed Time
 		if err := rows.Scan(&o.Device, &o.Seq, &kind, &o.Offset, &o.Length, &sha, &observed,
 			&path, &hint, &o.Legacy, &o.Redacted, &o.Location.Segment, &o.Location.Position); err != nil {
 			return nil, err
@@ -200,7 +187,7 @@ func (s *Store) CollectorStates(ctx context.Context, source string) (map[obslog.
 
 // SetCollectorState records what this device has logged for a conversation.
 func (s *Store) SetCollectorState(ctx context.Context, key obslog.Key, st CollectorState) error {
-	_, err := s.conn.ExecContext(ctx, `
+	_, err := s.Exec(ctx, `
 		INSERT OR REPLACE INTO collector_state (source_id, scope, locator, length, content_sha256, mtime, version, tail_state)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, key.Source, key.Scope, key.Locator, st.Length, st.SHA256, st.Mtime, st.Version, nullIfEmpty(st.Tail))
 	return err
@@ -216,39 +203,44 @@ type Divergence struct {
 // ReplaceDivergences sets the divergence rows of a conversation.
 func (s *Store) ReplaceDivergences(ctx context.Context, source, nativeID string, divs []Divergence) error {
 	convID := conversationID(source, nativeID)
-	if _, err := s.conn.ExecContext(ctx, `DELETE FROM divergences WHERE conversation_id = ?`, convID); err != nil {
-		return err
-	}
-	for _, d := range divs {
-		devices := append([]string(nil), d.Devices...)
-		sort.Strings(devices)
-		b, _ := json.Marshal(devices)
-		if _, err := s.conn.ExecContext(ctx, `
-			INSERT INTO divergences (conversation_id, fork_after, branch_message, devices)
-			VALUES (?, ?, ?, ?::JSON)`, convID, d.ForkAfter, d.BranchMessage, string(b)); err != nil {
+	return s.Atomic(ctx, func() error {
+		if _, err := s.Exec(ctx, `DELETE FROM divergences WHERE conversation_id = ?`, convID); err != nil {
 			return err
 		}
-	}
-	return nil
+		for _, d := range divs {
+			devices := append([]string(nil), d.Devices...)
+			sort.Strings(devices)
+			b, err := json.Marshal(devices)
+			if err != nil {
+				return err
+			}
+			if _, err := s.Exec(ctx, `
+				INSERT INTO divergences (conversation_id, fork_after, branch_message, devices)
+				VALUES (?, ?, ?, ?)`, convID, d.ForkAfter, d.BranchMessage, string(b)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // RemoveConversation deletes a conversation from the projection, as a
 // tombstone requires. Its observations stay in the log.
-func (s *Store) RemoveConversation(ctx context.Context, source, nativeID string) (bool, error) {
-	var id string
-	err := s.conn.QueryRowContext(ctx,
-		`SELECT id FROM conversations WHERE source_id = ? AND source_native_id = ?`, source, nativeID).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if err := s.deleteConversation(ctx, source, nativeID, id); err != nil {
-		return false, err
-	}
-	_, err = s.conn.ExecContext(ctx, `DELETE FROM divergences WHERE conversation_id = ?`, id)
-	return true, err
+func (s *Store) RemoveConversation(ctx context.Context, source, nativeID string) (removed bool, err error) {
+	err = s.Atomic(ctx, func() error {
+		var id string
+		err := s.conn.QueryRowContext(ctx,
+			`SELECT id FROM conversations WHERE source_id = ? AND source_native_id = ?`, source, nativeID).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		removed = true
+		return s.deleteConversation(ctx, source, nativeID, id)
+	})
+	return removed && err == nil, err
 }
 
 func nullIfEmpty(s string) any {
@@ -276,10 +268,4 @@ func (s *Store) TombstonedLocators(ctx context.Context, source string) (map[obsl
 		out[k] = true
 	}
 	return out, rows.Err()
-}
-
-// Checkpoint writes the write-ahead log into the database file.
-func (s *Store) Checkpoint(ctx context.Context) error {
-	_, err := s.conn.ExecContext(ctx, "CHECKPOINT")
-	return err
 }

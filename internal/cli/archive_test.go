@@ -22,7 +22,7 @@ func fixture(t *testing.T) (root, db string) {
 	if err := os.CopyFS(filepath.Join(dir, "in"), os.DirFS("../../spec/golden/inputs/claude_code")); err != nil {
 		t.Fatal(err)
 	}
-	return filepath.Join(dir, "in", "projects"), filepath.Join(dir, "archive.duckdb")
+	return filepath.Join(dir, "in", "projects"), filepath.Join(dir, "archive.sqlite")
 }
 
 func run(t *testing.T, args ...string) string {
@@ -82,7 +82,7 @@ func TestRebuildReproducesTheArchive(t *testing.T) {
 // lose nothing: the next run applies the unindexed segment.
 func TestCrashAfterLogWriteIsRecovered(t *testing.T) {
 	root, db := fixture(t)
-	reference := filepath.Join(t.TempDir(), "reference.duckdb")
+	reference := filepath.Join(t.TempDir(), "reference.sqlite")
 	run(t, "ingest", "claude_code", "--path", root, "--db", reference)
 	want := dump(t, reference)
 
@@ -131,39 +131,16 @@ func TestRelogAfterLostCollectorStateIsHarmless(t *testing.T) {
 	}
 }
 
-// A search that matches nothing says so plainly; it only suggests a reindex
-// when search had to fall back to substring matching.
 func TestSearchWithNoMatches(t *testing.T) {
 	root, db := fixture(t)
 	run(t, "ingest", "claude_code", "--path", root, "--db", db)
 	const query = "qqqwwweee123"
 
-	if got := run(t, "search", query, "--json", "--db", db); strings.TrimSpace(got) != "[]" {
-		t.Errorf("--json with no matches = %q, want []", got)
+	if got := run(t, "search", query, "--json", "--db", db); !strings.HasPrefix(got, `{"results":[]`) {
+		t.Errorf("--json with no matches = %q", got)
 	}
-
-	fts := ftsAvailable(t, db)
-	got := run(t, "search", query, "--db", db)
-	if fts {
-		if strings.TrimSpace(got) != "No results." {
-			t.Errorf("no matches with a current index = %q, want just \"No results.\"", got)
-		}
-		// Without an index, search falls back and points at reindex.
-		s, err := store.Open(context.Background(), db)
-		if err != nil {
-			t.Fatal(err)
-		}
-		s.LoadFTS(context.Background())
-		if _, err := s.Conn().ExecContext(context.Background(), "PRAGMA drop_fts_index('content_blocks')"); err != nil {
-			t.Fatal(err)
-		}
-		_ = s.Close()
-		got = run(t, "search", query, "--db", db)
-		if !strings.Contains(got, "`chatstrata reindex`") {
-			t.Errorf("no matches without an index = %q, want a reindex hint", got)
-		}
-	} else if !strings.Contains(got, "reindex --install-fts") {
-		t.Errorf("no matches without the FTS extension = %q, want an --install-fts hint", got)
+	if got := run(t, "search", query, "--db", db); !strings.HasPrefix(got, "No results.\n") {
+		t.Errorf("no matches = %q", got)
 	}
 }
 
@@ -183,7 +160,7 @@ func TestIngestAutoCollectsInstalledSources(t *testing.T) {
 	if !strings.Contains(out, "claude_code") || !strings.Contains(out, "Ingested: 2") {
 		t.Fatalf("ingest --auto:\n%s", out)
 	}
-	want := filepath.Join(t.TempDir(), "want.duckdb")
+	want := filepath.Join(t.TempDir(), "want.sqlite")
 	run(t, "ingest", "claude_code", "--path", filepath.Join(home, ".claude", "projects"), "--db", want)
 	if !reflect.DeepEqual(dump(t, want), dump(t, db)) {
 		t.Fatal("ingest --auto differs from ingesting the source directly")

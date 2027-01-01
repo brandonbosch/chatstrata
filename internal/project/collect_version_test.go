@@ -28,7 +28,7 @@ func (versionSource) AppendOnly() bool { return false }
 func TestCollectSkipsMatchingVersionWithoutLoading(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	s, err := store.Open(ctx, filepath.Join(dir, "a.duckdb"))
+	s, err := store.Open(ctx, filepath.Join(dir, "a.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

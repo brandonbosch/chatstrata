@@ -7,13 +7,13 @@
 **Your AI conversations, archived locally and queryable by your agents.**
 
 chatstrata collects conversations from Claude Code, Codex CLI, OpenCode,
-Oh My Pi, Hermes Agent, and claude.ai exports into a local DuckDB archive.
+Oh My Pi, Hermes Agent, and claude.ai exports into a local SQLite archive.
 Search across tools, run SQL, or let an MCP-connected agent analyze your
 history. It is a single Go binary; no Python runtime or API key is required.
 
 ## Install
 
-Linux (x86-64 and arm64) and macOS (Apple silicon):
+Linux and macOS, x86-64 and arm64:
 
 ```sh
 curl -fsSL https://chatstrata.sprawlcommons.com/install.sh | sh
@@ -27,14 +27,10 @@ Set `CHATSTRATA_VERSION=v2.0.0` to pin a release, or
 Re-run the installer to upgrade; then restart an installed daemon with
 `chatstrata schedule install`.
 
-Intel Macs and Windows currently build from source with Go and a C compiler:
-
-```sh
-go install github.com/brandonbosch/chatstrata/v2/cmd/chatstrata@latest
-```
-
-Source builds use substring search until you explicitly install the FTS extension
-with `chatstrata reindex --install-fts`. Downloadable releases bundle it.
+Windows has no download; `go install
+github.com/brandonbosch/chatstrata/v2/cmd/chatstrata@latest` builds it from
+source, untested. Upgrading from 2.1.1 or earlier? The database engine changed:
+read [Upgrading from a DuckDB version](docs-site/docs/migrations.md#upgrading-from-a-duckdb-version).
 
 ## Collect, search, connect an agent
 
@@ -55,8 +51,9 @@ chatstrata mcp config claude-desktop # prints JSON to merge into the desktop con
 ```
 
 `mcp config` prints instructions; it does not edit another application's config.
-The MCP server runs as `chatstrata serve` and exposes `get_schema`, `query`,
-and the `chatstrata://schema` resource. Agents can use ordinary DuckDB SQL:
+The MCP server runs as `chatstrata serve` and exposes `search`, `query`,
+`get_schema` and the `chatstrata://schema` resource. The SQL is SQLite, with the
+DuckDB and PostgreSQL forms agents usually write translated:
 
 ```sql
 SELECT model, count(*) AS messages
@@ -75,11 +72,11 @@ chatstrata analyze tools
 chatstrata analyze activity --by month
 ```
 
-Query access is read-only and restricted to the archive. External file reads,
-network access, extension installation, database writes, and changes to query
-settings are disabled. Results are limited to 500 rows and 512 KB, with a
-30-second query timeout. Query calls close their database connection after
-responding so background collection can continue.
+Query access is read-only and restricted to the archive: no writes, other
+files, extensions, settings or network. A response that had to be cut says so
+and how to get the rest, and an error comes with a hint where one is known.
+Queries time out after 30 seconds and never wait for the collector. Details:
+[search and SQL](docs-site/docs/querying.md).
 
 ## Sources
 
@@ -102,44 +99,31 @@ The archive stays on your machine. Normal collection, search, SQL, and MCP make
 no network requests. Optional [device sync](docs/rewrite/sync.md) sends encrypted
 observation-log segments to a relay you configure; no hosted account is needed.
 
-Local transcripts, the observation log, and DuckDB are **plaintext**. Automatic
-PII sanitization, classifier/Jev labeling, embeddings, and semantic search are
-not included in v2. Choose which archive you expose to an agent, whose provider
+Local transcripts, the observation log, and the database are **plaintext**.
+[Redaction](docs-site/docs/redaction.md) and
+[labeling](docs-site/docs/labeling.md) are opt-in; embeddings and semantic
+search are not included. Choose which archive you expose to an agent, whose provider
 may receive the query results. The HTTP MCP transports are intended for local
 use; use the default stdio transport for agent setup.
 
 ```sh
 chatstrata paths                   # archive and observation-log locations
-chatstrata rebuild                 # recreate DuckDB from the observation log
+chatstrata rebuild                 # recreate the database from the observation log
 chatstrata schedule status
 ```
 
-The database remains named `chatstrata-go.duckdb` for upgrade compatibility;
-`CHATSTRATA_GO_DB` or `--db` overrides it. Back up the adjacent
-`chatstrata-go.log/` directory: it is the source of truth. Rebuilds preserve
-stored conversations even after the original tool deletes its transcripts.
-
-If collection stalls, run `doctor` and check daemon logs. An idle notebook or
-Python scratchpad holding DuckDB open can block collection even with a read-only
-connection. Use MCP or the CLI for live archive analysis, or close the direct
-connection promptly.
+The database is `chatstrata-go.sqlite`; `CHATSTRATA_GO_DB` or `--db` overrides
+it. Back up the adjacent `chatstrata-go.log/` directory: it is the source of
+truth. Rebuilds preserve stored conversations even after the original tool
+deletes its transcripts. If collection stalls, run `doctor` and check the daemon
+logs.
 
 ## Coming from Python
 
-1. Before replacing the old command, remove its scheduled ingest with
-   `chatstrata schedule uninstall`.
-2. Run the installer. It replaces a Python-installed symlink without writing
-   through it or deleting the Python environment.
-3. Run `chatstrata import-legacy` to import your old archive's raw events into
-   the Go observation log. You can also pass the old database path explicitly.
-   The old archive is left intact; keep it as a backup.
-4. Run `chatstrata ingest --auto` and `chatstrata schedule install`.
-5. Update MCP clients to run the Go binary using `mcp config CLIENT`.
-
-Legacy import works without Python. Labels and embeddings are not migrated;
-archives without raw events cannot recover those conversations through import.
+This version can't read DuckDB files, so import the Python archive with 2.1.1
+and then upgrade: [how](docs-site/docs/migrations.md#importing-a-python-archive).
 The old application is preserved at the `python-final` Git tag. Existing PyPI
-releases remain available, but new application development and releases are Go-only.
+releases remain available, but new development and releases are Go-only.
 
 ## Development
 
