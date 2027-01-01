@@ -182,7 +182,7 @@ func columnHint(sqlText, name string, quoted bool, tables map[string][]string) s
 	if len(parts) == 0 {
 		return "DESCRIBE a table to see its columns"
 	}
-	return strings.Join(parts, ". ")
+	return strings.ReplaceAll(strings.Join(parts, ". "), "?. ", "? ")
 }
 
 var replacements = map[string]string{
