@@ -142,9 +142,10 @@ Failure modes are `match_failed`, `file_not_found`, `invalid_arguments`,
 chatstrata query --json "$(cat candidates.sql)" > candidates.json
 ```
 
-`query` is read-only and returns at most 500 rows and 512 KB per call. Page
-through larger sets with `LIMIT`/`OFFSET`, and use `left(text, N)` for long
-messages. An agent connected over [MCP](mcp.md) can do all of this for you:
+`query` is read-only. By default it returns 500 rows, 4000 characters per cell
+and 100 KB per call, and says when it cut something; see
+[limits](querying.md#limits-and-truncation). Page through larger sets with
+`LIMIT`/`OFFSET`. An agent connected over [MCP](mcp.md) can do all of this for you:
 
 > Read the schema. Find benchmark-candidacy sessions with quality ≥ 2, then for
 > the top 20 pull the self-contained task prompt and summarise what a passing

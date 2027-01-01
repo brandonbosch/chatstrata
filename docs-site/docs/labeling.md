@@ -149,6 +149,7 @@ depends_on = ["session-triage"]       # optional
 
 # Must return target_id, source_id and created_at. A `project` column enables
 # --project filters; a target_fingerprint column enables re-labeling on change.
+# This is SQLite SQL, run as written: query's translations don't apply.
 target_sql = """
 SELECT c.id AS target_id, c.source_id, c.started_at AS created_at, c.project, c.title,
        c.content_hash AS target_fingerprint
