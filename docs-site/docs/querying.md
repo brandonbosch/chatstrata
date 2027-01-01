@@ -20,9 +20,9 @@ The CLI runs the same code.
 - If nothing has all the words, it tries any word, then a substring match, and
   says so in a note.
 - Filters: `source`, `project` (substring), `role`, `conversation_id`,
-  `since`, `until` (`YYYY-MM-DD` or a timestamp, UTC).
-- `in`: `messages` (default), `tools` or `all`. The last two also look in tool
-  input and output.
+  `since` (inclusive), `until` (exclusive), as `YYYY-MM-DD` or a timestamp, UTC.
+- `in`: `messages` (default, what was written and thought), `tools` (commands,
+  file edits, tool output) or `all`.
 - `limit`: 20 by default, at most 100. At most 3 hits per conversation are
   shown; the response says how many were folded and whether more exist.
 - Each hit has `conversation_id`, `message_id`, `sequence_index`, a snippet
@@ -30,6 +30,7 @@ The CLI runs the same code.
 
 ```sh
 chatstrata search "auth refactor" --source claude_code --since 2026-03-01 --limit 5
+chatstrata search "go test" --in tools --project myproj --role assistant
 chatstrata search "auth refactor" --json     # the same objects as the MCP tool
 ```
 
@@ -62,7 +63,7 @@ GROUP BY project, command ORDER BY n DESC LIMIT 20;
 ```
 
 `tool_calls.input` is `content_blocks.payload`, so the arguments are under
-`'input'`. Tool output is a `tool_result` block: its `text`, joined to the call
+`'input'`; their shape varies by source, and `get_schema` shows it. Tool output is a `tool_result` block: its `text`, joined to the call
 by `tool_use_id`.
 
 ## Dates are UTC
@@ -147,6 +148,6 @@ chatstrata analyze conversations --longest 10
 ```
 
 `query --json` prints a bare array of rows; truncation and notes go to stderr.
-`chatstrata query --help` lists the limit flags.
+The limits are the flags `--max-rows`, `--max-cell-chars` and `--max-bytes`.
 
 Queries never wait for the collector, and it never waits for them.
