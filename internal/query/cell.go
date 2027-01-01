@@ -1,7 +1,6 @@
 package query
 
 import (
-	"bytes"
 	"fmt"
 	"math"
 	"unicode/utf8"
@@ -15,7 +14,6 @@ type cell struct {
 	value any // nil, bool, int64, float64 or string
 	chars int // length of the whole text
 	kept  int // characters of it in value
-	nul   bool
 }
 
 // Cut returns the first max characters of text and the length of all of it.
@@ -53,10 +51,8 @@ func readCell(r store.Row, i, max int) (c cell, nonFinite bool) {
 			c.value = f
 		}
 	case store.Text:
-		raw := r.Text(i)
-		head, chars := Cut(raw, max)
+		head, chars := Cut(r.Text(i), max)
 		c = cell{value: head, chars: chars, kept: min(chars, max)}
-		c.nul = c.kept < chars && bytes.IndexByte(raw, 0) >= 0
 	case store.Blob:
 		c.value = fmt.Sprintf("<blob %d bytes>", r.BlobLen(i))
 	}

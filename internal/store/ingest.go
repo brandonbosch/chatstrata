@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/brandonbosch/chatstrata/v2/internal/model"
 )
@@ -144,6 +145,9 @@ type blockRow struct {
 	toolUseID, payload sql.NullString
 }
 
+// nulSymbol stands in for a NUL character in stored text.
+const nulSymbol = "\u2400"
+
 // buildRows lays out the rows of conv, with the archive redactions applied,
 // and counts the values they changed.
 func (s *Store) buildRows(ctx context.Context, convID string, conv *model.Conversation) (*convRows, int, error) {
@@ -168,15 +172,32 @@ func (s *Store) buildRows(ctx context.Context, convID string, conv *model.Conver
 	}
 	redacted := 0
 	overlay := func(kind, id string, v *sql.NullString) error {
-		if redact == nil || !v.Valid {
+		if !v.Valid {
 			return nil
 		}
-		out, err := redact(kind, id, v.String)
-		if err != nil {
-			return err
+		original := v.String
+		if redact != nil {
+			var err error
+			if v.String, err = redact(kind, id, v.String); err != nil {
+				return err
+			}
 		}
-		if out != v.String {
-			v.String = out
+		// SQLite's length, substr and LIKE stop at a NUL, hiding the rest
+		// from every query. Redactions recorded from the source text match
+		// it before the replacement, ones from a later scan after it.
+		changed := v.String != original
+		if strings.ContainsRune(v.String, 0) {
+			v.String = strings.ReplaceAll(v.String, "\x00", nulSymbol)
+			if redact != nil {
+				before := v.String
+				var err error
+				if v.String, err = redact(kind, id, v.String); err != nil {
+					return err
+				}
+				changed = changed || v.String != before
+			}
+		}
+		if changed {
 			redacted++
 		}
 		return nil

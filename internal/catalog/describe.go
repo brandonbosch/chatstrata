@@ -40,7 +40,6 @@ payload is JSON text with < > & stored as \u003c \u003e \u0026: filter the extra
 SQLite. These DuckDB/PostgreSQL forms work: ILIKE, x::type, ~ and regexp_*, date_trunc, date_part, date_diff, INTERVAL, now() - INTERVAL '7 days', string_agg, median, quantile_cont, arg_max, bool_or, window functions, FROM-first, GROUP BY ALL. QUALIFY, unnest, DISTINCT ON, list literals and [i] indexing don't; the error names the replacement.
 - Timestamps are UTC text 'YYYY-MM-DD HH:MM:SS.ffffffZ'; text order is time order; datetime(x, 'localtime') converts. Subtract with date_diff or unixepoch(a) - unixepoch(b).
 - 1/2 is 0. LIKE ignores ASCII case. NULLs sort first ascending. A selected column missing from GROUP BY takes an arbitrary row.
-- length(), substr() and LIKE stop at a NUL character (rare).
 - Text search: search_index MATCH '"a phrase" OR term' joined by content_blocks.block_rowid = search_index.rowid, ORDER BY rank. The search tool does the quoting for you.
 
 ## Examples

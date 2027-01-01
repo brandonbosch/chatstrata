@@ -306,14 +306,13 @@ func (c *collector) finish() {
 
 func (c *collector) describeCells() {
 	var columns []string
-	count, kept, nul := 0, 0, false
+	count, kept := 0, 0
 	for _, row := range c.result.rows {
 		for i, v := range row {
 			if !v.cut() {
 				continue
 			}
 			count++
-			nul = nul || v.nul
 			kept = max(kept, v.kept)
 			if name := c.result.Columns[i]; !slices.Contains(columns, name) {
 				columns = append(columns, name)
@@ -336,9 +335,6 @@ func (c *collector) describeCells() {
 		msg = fmt.Sprintf("The first row alone exceeded max_bytes, so its cells were cut to %d chars (column %s).", kept, strings.Join(columns, ", "))
 	}
 	msg += fmt.Sprintf(" Read on with substr(%s, %d, %d), or set max_cell_chars (0 = whole cell).", expr, kept+1, max(kept, 1))
-	if nul {
-		msg += " Some cut text contains NUL characters, where substr() and length() stop: use max_cell_chars=0 for it."
-	}
 	c.result.TruncatedCell = msg
 }
 
