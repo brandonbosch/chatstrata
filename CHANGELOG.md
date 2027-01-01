@@ -2,35 +2,63 @@
 
 ## Unreleased
 
-- Fix redaction treating part of a SQL cast or `::` path as an IPv6 address
-  (`created_at::date` became `created_at[REDACTED:IP]te`). Also redact
-  `2001:db8::/32`-style prefixes and addresses after a label's colon
-  (`ip:2001:db8::1`), which were missed. Upgrading doesn't repair text already
-  stored mangled. `redaction_version` changes, so upgrade every synced device.
-  With `collect = true`, a transcript that changes later is read and redacted
-  whole once, and is logged again in full only if the result differs from what
-  was stored; that corrects its text. Unchanged transcripts aren't re-read.
+- **The archive is now SQLite instead of DuckDB** (ADR 0016), to stop competing
+  for memory with whatever else the machine runs. On a real archive (3,055
+  conversations, 431,000 blocks) peak memory went from 734 to 35 MiB for a
+  substring query, 165 to 35 MiB for a daemon run with nothing new, 2.4 GiB to
+  474 MiB for a run after one 65 MB conversation grew, and 5.1 to 0.9 GiB for a
+  full rebuild (217 to 138 s). The file shrank from 3.6 to 2.1 GB. Counting and
+  grouping over the whole archive is slower, about a second or less.
 
-- Run each daemon cycle in its own process, so memory DuckDB keeps after a run
-  is released instead of held until the next one. A failed run no longer stops
-  the daemon (ADR 0015). `--pprof` is now available only while a run is in
-  progress.
-- Fix messages going missing from the archive when a run crashed or failed
-  after indexing a log segment. Unfinished conversations are now remembered
-  and retried, and `doctor` reports them (ADR 0014, migration 0011). Run
-  `chatstrata rebuild` once to recover anything skipped before this version.
-- Record git commit evidence from transcripts: every `git commit` call and the
-  hashes it printed, in the new `git_evidence` table (ADR 0012, migration 0010).
-  New and changed conversations are covered automatically; run `chatstrata
-  rebuild` to fill in the rest. `doctor` reports how many are missing.
-- Fix collection stopping with "corrupt segment" after logging a conversation
-  over 32 MiB compressed. The writer and readers now share one limit, and a
-  damaged segment is reported and skipped instead of stopping the daemon or
-  sync. Upgrade every synced device.
-- Limit DuckDB in `serve`, `query` and other readers to 1 GB and two threads,
-  spilling to disk beyond that.
-- Redact and log only what a transcript gained, log Oh My Pi growth as appends,
-  and skip stale copies of a session left by git worktrees.
+Upgrading (see "Upgrading from a DuckDB version" in the migration guide):
+
+- The first daemon run builds `chatstrata-go.sqlite` from the observation log.
+  Readers say it isn't ready until then. The `.duckdb` file is left alone;
+  delete it when you're satisfied. Until then you need disk space for both.
+- Upgrade every synced device. Redaction rules changed, so the first collection
+  may log some conversations again once.
+- Timestamps are UTC text, and date literals mean UTC, not local midnight. The
+  SQL dialect is SQLite with the common DuckDB and PostgreSQL forms translated;
+  other forms fail with an error naming the replacement. Custom label packs are
+  not translated.
+- `import-legacy` is removed; run it with 2.1.1 before upgrading.
+  `--memory-limit`, `CHATSTRATA_DUCKDB_MEMORY_LIMIT` and `reindex
+  --install-fts` are ignored.
+
+For agents:
+
+- New MCP tool `search`, ranked and safe to pass any text; the CLI `search`
+  uses the same code.
+- A cut response says what was left out and how to get it. Errors come with a
+  hint. `query` takes row, cell and response size limits.
+- Queries no longer wait for the collector, and the search index is always
+  current.
+
+Also new:
+
+- `chatstrata label` classifies archive data with TypeSafe's Jev model, through
+  the redaction gate. Codex tool outcomes are recorded.
+- `git_evidence` records `git commit` calls and the hashes they printed
+  (ADR 0012).
+- Downloads for Intel Macs. Release binaries are pure Go, so Linux no longer
+  needs glibc 2.35.
+- The daemon runs each cycle in its own process, and a failed run no longer
+  stops it. `--debug`, `--profile-dir` and `--pprof` show where memory goes.
+- `raw_events` is empty unless you pass `--raw-events` (ADR 0011).
+
+Fixed:
+
+- Messages missing after a run crashed or failed part way; they are now retried,
+  and `doctor` reports any left (ADR 0014).
+- Collection stopping with "corrupt segment" after a very large conversation.
+- Redaction treating part of a SQL cast or `::` path as an IPv6 address, and
+  missing some prefixes and labelled addresses. Text already stored mangled is
+  not repaired.
+- Only what a transcript gained is redacted and logged, Oh My Pi growth is
+  logged as appends, and stale copies of a session left by git worktrees are
+  skipped.
+
+## 2.1.1 and 2.1.0 - 2026-11-27
 
 - Add `./scripts/check.sh` as the one verification command, used by agents and
   CI. `--full` adds `go mod tidy -diff`, the pinned golangci-lint, and the
