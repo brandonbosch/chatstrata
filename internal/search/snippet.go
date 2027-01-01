@@ -33,6 +33,15 @@ func needles(terms []term, stem bool) []string {
 	return out
 }
 
+// payloadNeedles also mark the whole query where payload has it as written.
+func payloadNeedles(terms []term) []string {
+	words := needles(terms, false)
+	if len(words) < 2 {
+		return words
+	}
+	return append([]string{strings.Join(words, " ")}, words...)
+}
+
 // foldPrefix returns how many bytes of text match needle ignoring case.
 func foldPrefix(text []byte, needle string) (int, bool) {
 	n := 0

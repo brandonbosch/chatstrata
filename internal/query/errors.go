@@ -70,7 +70,7 @@ func ArchiveError(path string, err error) *Error {
 	case errors.Is(err, store.ErrNotBuilt):
 		return &Error{"the archive database has not been built from the log yet",
 			"run `chatstrata rebuild` once, then retry"}
-	case strings.Contains(err.Error(), "newer"):
+	case errors.Is(err, store.ErrNewerSchema):
 		return &Error{err.Error(), "upgrade chatstrata on this machine, then restart the server"}
 	}
 	return &Error{err.Error(), "run `chatstrata doctor` on this machine"}

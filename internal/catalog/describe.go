@@ -28,14 +28,16 @@ var main = []struct{ name, about string }{
 
 const notes = `## Reading tool calls
 payload differs by source and tool. tool_use: {"input":{...}} (claude_code, claude_export, opencode), {"arguments":{...}} (omp), {"arguments":"<JSON string>"} (codex_cli exec_command, hermes_agent), {"input":"<JavaScript>"} (codex_cli exec).
-Shell commands are tool_name 'Bash' (claude_code), 'bash' (omp, opencode), 'terminal' (hermes_agent), 'exec_command' and 'exec' (codex_cli). The command:
-    coalesce(payload->'input'->>'command', payload->>'arguments'->>'command', payload->>'arguments'->>'cmd')   -- exec: payload->>'input'
+Shell commands are tool_name 'Bash' (claude_code), 'bash' (omp, opencode), 'terminal' (hermes_agent), 'exec_command' and 'exec' (codex_cli). All commands (keep both filters: other rows have no command, and a few hold argument strings that aren't JSON):
+    SELECT coalesce(payload->'input'->>'command', payload->>'arguments'->>'command', payload->>'arguments'->>'cmd') AS command
+    FROM content_blocks WHERE type = 'tool_use' AND tool_name IN ('Bash', 'bash', 'terminal', 'exec_command')   -- exec's script: payload->>'input'
 File tools: payload->'input'->>'file_path' (claude_code), ->>'filePath' (opencode), payload->'arguments'->>'path' (omp).
+Some sources set tool_name on results as well as calls: count calls in tool_calls, or add type = 'tool_use'.
 tool_result: text is the output; coalesce(payload->>'is_error', payload->>'isError') is 1 for a failure. tool_use_id pairs a call with its result.
 payload is JSON text with < > & stored as \u003c \u003e \u0026: filter the extracted value, not payload itself.
 
 ## SQL dialect
-SQLite. These DuckDB/PostgreSQL forms work: ILIKE, x::type, ~ and regexp_*, date_trunc, date_part, date_diff, INTERVAL, now() - INTERVAL '7 days', string_agg, list-free aggregates (median, quantile_cont, arg_max, bool_or), QUALIFY-free window functions, FROM-first, GROUP BY ALL. Others fail with the replacement to use.
+SQLite. These DuckDB/PostgreSQL forms work: ILIKE, x::type, ~ and regexp_*, date_trunc, date_part, date_diff, INTERVAL, now() - INTERVAL '7 days', string_agg, median, quantile_cont, arg_max, bool_or, window functions, FROM-first, GROUP BY ALL. QUALIFY, unnest, DISTINCT ON, list literals and [i] indexing don't; the error names the replacement.
 - Timestamps are UTC text 'YYYY-MM-DD HH:MM:SS.ffffffZ'; text order is time order; datetime(x, 'localtime') converts. Subtract with date_diff or unixepoch(a) - unixepoch(b).
 - 1/2 is 0. LIKE ignores ASCII case. NULLs sort first ascending. A selected column missing from GROUP BY takes an arbitrary row.
 - length(), substr() and LIKE stop at a NUL character (rare).
@@ -93,8 +95,8 @@ func Describe(ctx context.Context, s *store.Store, now time.Time) (string, error
 	d.counts("sources", "SELECT source_id, count(*) FROM conversations GROUP BY 1 ORDER BY 2 DESC")
 	d.counts("roles", "SELECT role, count(*) FROM messages GROUP BY 1 ORDER BY 2 DESC")
 	d.counts("block types", "SELECT type, count(*) FROM content_blocks GROUP BY 1 ORDER BY 2 DESC")
-	// tool_name is set on calls, and by some sources on results too.
-	d.counts("top tool_name (blocks)", "SELECT tool_name, count(*) FROM content_blocks WHERE tool_name IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 30")
+	// Only calls: some sources also name the tool on its result.
+	d.counts("top tool_name by calls", "SELECT tool_name, count(*) FROM content_blocks WHERE type = 'tool_use' AND tool_name IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 30")
 	fmt.Fprintf(&d.b, "messages from %s to %s\nThis machine is UTC%s.\n\n",
 		d.one("SELECT min(created_at) FROM messages"), d.one("SELECT max(created_at) FROM messages"), now.Format("-07:00"))
 	d.b.WriteString(notes)

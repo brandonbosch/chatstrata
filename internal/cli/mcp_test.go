@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -144,5 +145,20 @@ func TestMCPConfig(t *testing.T) {
 	}
 	if _, err := runErr("mcp", "config", "vscode"); err == nil {
 		t.Error("unknown client accepted")
+	}
+}
+
+func TestMCPServerBeforeTheArchiveIsBuilt(t *testing.T) {
+	root, db := fixture(t)
+	run(t, "ingest", "claude_code", "--path", root, "--db", db)
+	if err := os.Remove(db); err != nil {
+		t.Fatal(err)
+	}
+	cs := connectMCP(t, db)
+	for _, tool := range []string{"query", "search", "get_schema"} {
+		args := map[string]map[string]any{"query": {"sql": "SELECT 1"}, "search": {"query": "x"}, "get_schema": {}}[tool]
+		if out := callText(t, cs, tool, args); !strings.Contains(out, "not been built") || !strings.Contains(out, "chatstrata rebuild") {
+			t.Errorf("%s: %s", tool, out)
+		}
 	}
 }

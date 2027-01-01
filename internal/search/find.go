@@ -101,16 +101,39 @@ func bySubstring(ctx context.Context, s *store.Store, p Params, f filter, types,
 	return collect(ctx, s, p, sqlText, append(args, f.args...), column == "cb.payload", false)
 }
 
-// inPayload finds tool calls and results whose payload contains every term.
-// payload is JSON, so each term is looked for as JSON would write it, also
-// inside an argument string that is itself JSON.
+// inPayload finds tool calls whose payload contains the query as written, then
+// those that contain every term. Results are left to the text index, which has
+// their output. payload is JSON, so each string is looked for as JSON would
+// write it, also inside an argument string that is itself JSON.
 func inPayload(ctx context.Context, s *store.Store, p Params, f filter, terms []term) (*picker, error) {
-	var needles [][]string
+	var words [][]string
+	var phrase []string
 	for _, t := range terms {
-		html := encoded(t.text, true)
-		needles = append(needles, unique([]string{t.text, html, encoded(t.text, false), encoded(html, true), encoded(encoded(t.text, false), false)}))
+		words = append(words, jsonForms(t.text))
+		phrase = append(phrase, t.text)
 	}
-	return bySubstring(ctx, s, p, f, "cb.type IN ('tool_use', 'tool_result')", "cb.payload", needles)
+	const calls = "cb.type = 'tool_use'"
+	whole, err := bySubstring(ctx, s, p, f, calls, "cb.payload", [][]string{jsonForms(strings.Join(phrase, " "))})
+	if err != nil || len(terms) < 2 || len(whole.hits) >= whole.want {
+		return whole, err
+	}
+	each, err := bySubstring(ctx, s, p, f, calls, "cb.payload", words)
+	if err != nil {
+		return nil, err
+	}
+	for _, h := range each.hits {
+		if len(whole.hits) >= whole.want {
+			break
+		}
+		whole.take(h)
+	}
+	return whole, nil
+}
+
+// jsonForms are the ways a string can appear in stored payload.
+func jsonForms(s string) []string {
+	html := encoded(s, true)
+	return unique([]string{s, html, encoded(s, false), encoded(html, true), encoded(encoded(s, false), false)})
 }
 
 func encoded(s string, escapeHTML bool) string {

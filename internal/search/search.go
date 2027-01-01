@@ -195,7 +195,7 @@ func fill(ctx context.Context, s *store.Store, res *Response, hits []found, term
 				hit.Score = &score
 			}
 			if h.payload || r.Kind(11) == store.Null {
-				hit.Snippet = unescape.Replace(snippet(r.Text(12), needles(terms, false), false))
+				hit.Snippet = unescape.Replace(snippet(r.Text(12), payloadNeedles(terms), false))
 			} else {
 				hit.Snippet = snippet(r.Text(11), needles(terms, stem), stem)
 			}
